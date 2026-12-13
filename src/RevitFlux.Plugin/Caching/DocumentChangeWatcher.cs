@@ -1,0 +1,154 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Autodesk.Revit.ApplicationServices;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Events;
+using RevitFlux.Core.Caching;
+using RevitFlux.Core.Session;
+
+namespace RevitFlux.Plugin.Caching;
+
+/// <summary>
+/// Subscribes to Revit document events and forwards them to a
+/// <see cref="CacheInvalidator"/>. Tests cover the invalidation logic via
+/// <c>CacheInvalidator</c> directly; this class is just the Revit glue.
+/// </summary>
+public class DocumentChangeWatcher : IDisposable
+{
+    private readonly CacheInvalidator _invalidator;
+    private readonly CortexSession _session;
+    private ControlledApplication? _attachedTo;
+    private bool _disposed;
+
+    public DocumentChangeWatcher(CortexSession session)
+    {
+        _session = session;
+        _invalidator = new CacheInvalidator(session);
+    }
+
+    /// <summary>
+    /// Subscribe to Revit document events. Idempotent.
+    /// </summary>
+    public void Attach(ControlledApplication application)
+    {
+        if (_attachedTo != null) return;
+        application.DocumentChanged += OnRevitDocumentChanged;
+        application.DocumentSaved += OnRevitDocumentSaved;
+        application.DocumentSynchronizedWithCentral += OnRevitDocumentSynchronized;
+        _attachedTo = application;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        var app = _attachedTo;
+        _attachedTo = null;
+        if (app == null) return;
+
+        try
+        {
+            app.DocumentChanged -= OnRevitDocumentChanged;
+            app.DocumentSaved -= OnRevitDocumentSaved;
+            app.DocumentSynchronizedWithCentral -= OnRevitDocumentSynchronized;
+        }
+        catch
+        {
+            // Detach is best-effort — Revit may have already torn down the app.
+        }
+    }
+
+    private void OnRevitDocumentChanged(object? sender, DocumentChangedEventArgs e)
+    {
+        try { _invalidator.OnDocumentChanged(); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine(
+                $"[RevitFlux] Cache invalidation failed on DocumentChanged: {ex.Message}");
+        }
+
+        var report = CallReport.Current;
+        if (report == null) return;
+        try { Record(report, e, _session.Store.Get<object>("activeDocument") as Document); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[RevitFlux] Change report failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Adds the changes of one transaction to the running call's report. Family documents a
+    /// tool edits in the background are skipped; elements without a category (sketch planes,
+    /// internal helpers) are not counted, so the numbers match what the user sees.
+    /// </summary>
+    private static void Record(CallReport report, DocumentChangedEventArgs e, Document? active)
+    {
+        var doc = e.GetDocument();
+        if (doc.IsFamilyDocument && (active == null || !doc.Equals(active))) return;
+
+        var added = Visible(doc, e.GetAddedElementIds());
+        var modified = Visible(doc, e.GetModifiedElementIds());
+        var deleted = e.GetDeletedElementIds().Select(Id);
+        if (e.Operation == UndoOperation.TransactionCommitted || e.Operation == UndoOperation.TransactionRedone)
+            report.AddChanges(added, modified, deleted);
+        else
+            report.UndoChanges(added, modified, deleted);
+    }
+
+    /// <summary>
+    /// Records the warnings the model has before a write tool runs, so the call reports only the
+    /// ones it causes. Read at commit time instead, the new warning would already be in the list.
+    /// </summary>
+    public static void LoadWarningBaseline(CallReport report, Document doc)
+    {
+        try
+        {
+            report.SetBaseline(doc.GetWarnings().Select(w => new KeyValuePair<string, IEnumerable<long>>(
+                w.GetFailureDefinitionId().Guid.ToString(),
+                w.GetFailingElements().Select(Id).ToList())));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[RevitFlux] Warning snapshot failed: {ex.Message}");
+        }
+    }
+
+    public static bool Exists(Document doc, long id) =>
+#if REVIT2024_OR_GREATER
+        doc.GetElement(new ElementId(id)) != null;
+#else
+        doc.GetElement(new ElementId((int)id)) != null;
+#endif
+
+    private static List<long> Visible(Document doc, ICollection<ElementId> ids) =>
+        ids.Where(id => doc.GetElement(id)?.Category != null).Select(Id).ToList();
+
+    private static long Id(ElementId id) =>
+#if REVIT2024_OR_GREATER
+        id.Value;
+#else
+        id.IntegerValue;
+#endif
+
+    private void OnRevitDocumentSaved(object? sender, DocumentSavedEventArgs e)
+    {
+        try { _invalidator.OnDocumentSaved(); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine(
+                $"[RevitFlux] Cache invalidation failed on DocumentSaved: {ex.Message}");
+        }
+    }
+
+    private void OnRevitDocumentSynchronized(object? sender, DocumentSynchronizedWithCentralEventArgs e)
+    {
+        try { _invalidator.OnDocumentSynchronized(); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine(
+                $"[RevitFlux] Cache invalidation failed on DocumentSynchronized: {ex.Message}");
+        }
+    }
+}

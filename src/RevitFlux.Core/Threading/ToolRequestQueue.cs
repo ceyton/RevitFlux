@@ -1,0 +1,279 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Newtonsoft.Json.Linq;
+using RevitFlux.Core.Results;
+using RevitFlux.Core.Session;
+using RevitFlux.Core.Tools;
+
+namespace RevitFlux.Core.Threading;
+
+public enum ToolRequestState { Queued, Running, Completed, Withdrawn, Abandoned }
+
+/// <summary>One tool call. Owns its result and completion signal, so requests cannot
+/// overwrite each other's outcome.</summary>
+public sealed class ToolRequest
+{
+    internal ToolRequest(ICortexTool tool, JObject input, CortexSession session, string id)
+    {
+        Id = id;
+        Tool = tool;
+        Input = input;
+        Session = session;
+    }
+
+    /// <summary>Job id, used by get_job_result once the caller stopped waiting.</summary>
+    public string Id { get; }
+    public ICortexTool Tool { get; }
+    public JObject Input { get; }
+    public CortexSession Session { get; }
+    public CortexResult<object>? Result { get; internal set; }
+    internal ToolRequestState State = ToolRequestState.Queued;
+    /// <summary>The caller chose not to wait (waitSeconds); the request still runs and its
+    /// result is kept for get_job_result.</summary>
+    internal bool Detached;
+    internal DateTime FinishedUtc;
+    /// <summary>Its completion was already told to the caller in another reply.</summary>
+    internal bool Announced;
+    // Not disposed explicitly: an abandoned request may still be signalled later.
+    internal readonly ManualResetEvent Done = new ManualResetEvent(false);
+
+    public bool Wait(int milliseconds) => Done.WaitOne(milliseconds);
+}
+
+/// <summary>
+/// FIFO of tool calls: socket threads enqueue, the Revit thread drains.
+/// Revit-free so the timeout races can be unit tested.
+/// </summary>
+public sealed class ToolRequestQueue
+{
+    private readonly object _lock = new object();
+    private readonly Queue<ToolRequest> _queue = new Queue<ToolRequest>();
+    private readonly Action<ToolRequest, CortexResult<object>>? _completedAfterTimeout;
+    // Requests the caller stopped waiting for, by id, so their outcome can still be read.
+    private readonly Dictionary<string, ToolRequest> _jobs = new Dictionary<string, ToolRequest>();
+    private const int MaxJobs = 20;
+    private int _counter;
+    private ToolRequest? _current;
+
+    /// <summary>A request the caller stopped waiting for (detached or timed out) has finished.
+    /// Raised on the Revit thread.</summary>
+    public event Action<ToolRequest, CortexResult<object>>? JobFinished;
+
+    /// <summary>Runs on the Revit thread right before a tool, with its fresh report: the plugin
+    /// records the warnings the model already has, before the tool can add any.</summary>
+    public Action<ToolRequest, CallReport>? CallStarting { get; set; }
+
+    /// <summary>Runs on the Revit thread right after a tool: the plugin checks the reported
+    /// changes against the model.</summary>
+    public Action<ToolRequest, CallReport>? CallEnding { get; set; }
+
+    public ToolRequestQueue(Action<ToolRequest, CortexResult<object>>? completedAfterTimeout = null)
+    {
+        _completedAfterTimeout = completedAfterTimeout;
+    }
+
+    public ToolRequest Enqueue(ICortexTool tool, JObject input, CortexSession session)
+    {
+        var request = new ToolRequest(tool, input, session, "j" + System.Threading.Interlocked.Increment(ref _counter));
+        lock (_lock) _queue.Enqueue(request);
+        return request;
+    }
+
+    public ToolRequestState GetState(ToolRequest request)
+    {
+        lock (_lock) return request.State;
+    }
+
+    /// <summary>
+    /// Stop waiting for a request. Withdrawn means it never started and never will;
+    /// Abandoned means it is running now; Completed means the result is available.
+    /// </summary>
+    public ToolRequestState Cancel(ToolRequest request)
+    {
+        lock (_lock)
+        {
+            if (request.State == ToolRequestState.Queued) request.State = ToolRequestState.Withdrawn;
+            else if (request.State == ToolRequestState.Running)
+            {
+                request.State = ToolRequestState.Abandoned;
+                Remember(request);
+            }
+            return request.State;
+        }
+    }
+
+    /// <summary>
+    /// Stop waiting but let the request run (queued or running). Returns false when it has
+    /// already completed, so the caller can return its result instead.
+    /// </summary>
+    public bool Detach(ToolRequest request)
+    {
+        lock (_lock)
+        {
+            if (request.State == ToolRequestState.Completed) return false;
+            request.Detached = true;
+            Remember(request);
+            return true;
+        }
+    }
+
+    /// <summary>The request running on the Revit thread now, if any.</summary>
+    public ToolRequest? Current
+    {
+        get { lock (_lock) return _current; }
+    }
+
+    /// <summary>
+    /// State of a job: "queued", "running", "done" (with its result), or null when the id is
+    /// unknown. A finished job is forgotten after it is read.
+    /// </summary>
+    public string? Lookup(string id, out CortexResult<object>? result, out string? tool) =>
+        Lookup(id, out result, out tool, out _);
+
+    /// <param name="detached">True when the caller chose not to wait (waitSeconds), false after a timeout.</param>
+    public string? Lookup(string id, out CortexResult<object>? result, out string? tool, out bool detached)
+    {
+        result = null;
+        tool = null;
+        detached = false;
+        lock (_lock)
+        {
+            if (!_jobs.TryGetValue(id, out var r)) return null;
+            tool = r.Tool.Name;
+            detached = r.Detached;
+            if (r.FinishedUtc == default)
+                return r.State == ToolRequestState.Queued ? "queued" : "running";
+            result = r.Result;
+            _jobs.Remove(id);
+            return "done";
+        }
+    }
+
+    /// <summary>
+    /// Jobs that finished since the caller last heard of them, each reported once, so the model
+    /// does not have to poll get_job_result. A result up to <paramref name="maxChars"/> is handed
+    /// over and forgotten; a larger one stays for get_job_result. Null when there is nothing new.
+    /// </summary>
+    public JArray? TakeFinished(int maxChars = 2000)
+    {
+        JArray? list = null;
+        lock (_lock)
+        {
+            foreach (var r in _jobs.Values.Where(r => r.FinishedUtc != default && !r.Announced).OrderBy(r => r.FinishedUtc).ToList())
+            {
+                r.Announced = true;
+                var item = new JObject { ["jobId"] = r.Id, ["tool"] = r.Tool.Name };
+                JToken? result = null;
+                // A success hands over its data alone; a failure keeps its error.
+                try { result = r.Result == null ? null : r.Result.Success ? (r.Result.Data == null ? JValue.CreateNull() : JToken.FromObject(r.Result.Data)) : JToken.FromObject(r.Result); } catch { }
+                if (result != null && result.ToString(Newtonsoft.Json.Formatting.None).Length <= maxChars)
+                {
+                    item["result"] = result;
+                    _jobs.Remove(r.Id);
+                }
+                else
+                {
+                    item["success"] = r.Result?.Success;
+                    item["next"] = "run_tool get_job_result {jobId}";
+                }
+                (list ??= new JArray()).Add(item);
+            }
+        }
+        return list;
+    }
+
+    private void Remember(ToolRequest request)
+    {
+        _jobs[request.Id] = request;
+        if (_jobs.Count <= MaxJobs) return;
+        // Drop the oldest finished job; unfinished ones are kept.
+        string? oldest = null;
+        var when = DateTime.MaxValue;
+        foreach (var kv in _jobs)
+        {
+            if (kv.Value.FinishedUtc != default && kv.Value.FinishedUtc < when)
+            {
+                when = kv.Value.FinishedUtc;
+                oldest = kv.Key;
+            }
+        }
+        if (oldest != null) _jobs.Remove(oldest);
+    }
+
+    /// <summary>Runs every queued request. Call on the Revit thread only.</summary>
+    public void Drain()
+    {
+        while (true)
+        {
+            ToolRequest request;
+            lock (_lock)
+            {
+                if (_queue.Count == 0) return;
+                request = _queue.Dequeue();
+                if (request.State != ToolRequestState.Queued) continue;
+                request.State = ToolRequestState.Running;
+                _current = request;
+            }
+            try { Run(request); }
+            finally { lock (_lock) _current = null; }
+        }
+    }
+
+    private void Run(ToolRequest request)
+    {
+        CortexResult<object> result;
+        var previous = request.Session.IsExecutionAbandoned;
+        request.Session.IsExecutionAbandoned = () => GetState(request) == ToolRequestState.Abandoned;
+        var report = CallReport.Begin();
+        try { CallStarting?.Invoke(request, report); } catch { /* extra; never block the call */ }
+        try
+        {
+            result = request.Tool.Execute(request.Input, request.Session);
+        }
+        catch (Exception ex)
+        {
+            result = CortexResult<object>.Fail(CortexErrorCode.Unknown, $"Unhandled exception: {ex.Message}");
+        }
+        finally
+        {
+            request.Session.IsExecutionAbandoned = previous;
+        }
+        try { CallEnding?.Invoke(request, report); } catch { /* extra; never lose the result */ }
+        result = Attach(result, CallReport.End());
+
+        bool abandoned, detached;
+        lock (_lock)
+        {
+            abandoned = request.State == ToolRequestState.Abandoned;
+            detached = request.Detached;
+            // Kept for get_job_result in every case; the waiting caller reads it too.
+            request.Result = result;
+            request.FinishedUtc = DateTime.UtcNow;
+            if (!abandoned) request.State = ToolRequestState.Completed;
+        }
+        request.Done.Set();
+        if (abandoned)
+        {
+            try { _completedAfterTimeout?.Invoke(request, result); } catch { }
+        }
+        if (abandoned || detached)
+        {
+            try { JobFinished?.Invoke(request, result); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Adds the call's warnings and changes to its result: to the data of a success, to the
+    /// error context of a failure (a script can commit some work and then fail). A result
+    /// that is not a JSON object is returned unchanged.
+    /// </summary>
+    internal static CortexResult<object> Attach(CortexResult<object> result, CallReport? report)
+    {
+        if (report == null || report.IsEmpty) return result;
+        var extra = new JObject();
+        report.WriteTo(extra);
+        return CortexResult<object>.WithFields(result, extra);
+    }
+}
