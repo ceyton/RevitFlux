@@ -70,6 +70,23 @@ To update only the MCP server while Revit stays open:
 ./deploy.ps1 -ServerOnly
 ```
 
+### Install with Claude Code
+
+Paste this prompt into Claude Code and it will do the steps above for you:
+
+```text
+Install RevitFlux from https://github.com/ceyton/RevitFlux on this Windows machine.
+1. Check that the .NET SDK 8.0 or later is installed; if not, stop and tell me.
+2. Ask me which Revit version to install for (2024, 2025 or 2026).
+3. Clone the repository into a folder I choose (default: %USERPROFILE%\source\RevitFlux).
+4. Make sure Revit and RevitFlux.Server are not running. If they are, ask me to close them; do not close them yourself.
+5. From the repository root run: ./deploy.ps1 -RevitVersion <version>
+6. Register the MCP server:
+   claude mcp add --scope user revitflux -- "%USERPROFILE%\.revitflux\server\RevitFlux.Server.exe"
+7. Tell me to start Revit, open the RevitFlux tab and click Switch, then check that port 8090 is listening.
+8. Tell me to restart Claude Code so the revitflux tools load, then try "get the project info".
+```
+
 ## Using RevitFlux
 
 Ask your assistant in plain language, for example:
