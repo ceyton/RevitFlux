@@ -197,9 +197,6 @@
                             <StackPanel>
                                 <TextBlock x:Name="VersionText" Style="{DynamicResource Strong}"/>
                                 <TextBlock x:Name="RevitText" Style="{DynamicResource Caption}"/>
-                                <Border Height="1" Background="{DynamicResource Divider}" Margin="0,14"/>
-                                <TextBlock Text="Based on RevitCortex by Luigi Dattilo (MIT)" Style="{DynamicResource Body}"/>
-                                <TextBlock Text="RevitFlux is independent and not affiliated with its author." Style="{DynamicResource Caption}"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
