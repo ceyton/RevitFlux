@@ -10,7 +10,7 @@ namespace RevitFlux.Core.Graphs;
 
 /// <summary>What a node is. Tool nodes run a RevitFlux tool; the others compute values.</summary>
 [JsonConverter(typeof(StringEnumConverter), true)]
-public enum NodeKind { Tool, Number, Toggle, Text, Point, Series, Range, Expression, Watch, Item }
+public enum NodeKind { Tool, Number, Toggle, Text, Point, Series, Range, Expression, Watch, Item, Elements }
 
 /// <summary>The kind of value a port carries. A list arriving at a single-value port runs the node once per item.</summary>
 [JsonConverter(typeof(StringEnumConverter), true)]
@@ -148,6 +148,12 @@ public sealed class GraphNode
     /// <summary>Text: the text. Expression: the formula.</summary>
     [JsonProperty("text", NullValueHandling = NullValueHandling.Ignore)] public string? Text { get; set; }
 
+    /// <summary>Elements: the ids picked in Revit (Text holds a short summary such as "3 Walls").</summary>
+    [JsonProperty("ids", NullValueHandling = NullValueHandling.Ignore)] public List<long>? Ids { get; set; }
+
+    /// <summary>Tool nodes that only read the model: their outputs are the ids they found and the reply.</summary>
+    [JsonProperty("reads", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Reads { get; set; }
+
     [JsonIgnore] public bool IsParameter => Kind is NodeKind.Number or NodeKind.Toggle or NodeKind.Text;
 
     [JsonIgnore]
@@ -159,8 +165,9 @@ public sealed class GraphNode
 
     public IReadOnlyList<string> OutputNames() => Kind switch
     {
-        NodeKind.Tool => ToolOutputs,
+        NodeKind.Tool => Reads ? ReadOutputs : ToolOutputs,
         NodeKind.Watch => Array.Empty<string>(),
+        NodeKind.Elements => new[] { "elements" },
         NodeKind.Point => new[] { "point" },
         NodeKind.Series or NodeKind.Range => new[] { "list" },
         NodeKind.Expression => new[] { "result" },
@@ -171,9 +178,13 @@ public sealed class GraphNode
     /// <summary>added: elements the call created. modified: existing elements it changed. result: its reply.</summary>
     public static readonly string[] ToolOutputs = { "added", "modified", "result" };
 
+    /// <summary>ids: elements a reading tool found. result: its reply.</summary>
+    public static readonly string[] ReadOutputs = { "ids", "result" };
+
     public static PortType OutputType(NodeKind kind, string port) => kind switch
     {
         NodeKind.Tool => port == "result" ? PortType.Any : PortType.Ids,
+        NodeKind.Elements => PortType.Ids,
         NodeKind.Number or NodeKind.Series or NodeKind.Range or NodeKind.Expression => PortType.Number,
         NodeKind.Toggle => PortType.Bool,
         NodeKind.Text => PortType.Text,
@@ -220,7 +231,31 @@ public sealed class GraphNode
             case NodeKind.Text:
                 Inputs.Clear();
                 break;
+            case NodeKind.Elements:
+                Inputs.Clear();
+                Ids ??= new List<long>();
+                break;
         }
+    }
+
+    /// <summary>
+    /// Whether an output of one type can feed an input of another. Numbers and integers mix;
+    /// numbers can be ids, and id lists can feed one id; anything but ids can go into text.
+    /// </summary>
+    public static bool Fits(PortType from, PortType to)
+    {
+        if (from == to || to == PortType.Any || from == PortType.Any) return true;
+        var numeric = from is PortType.Number or PortType.Integer;
+        return to switch
+        {
+            // A list of ids into one id (elementId) runs the node once per id.
+            PortType.Integer => numeric || from == PortType.Bool || from == PortType.Ids,
+            PortType.Number => numeric || from == PortType.Bool,
+            PortType.Ids => numeric,
+            PortType.Text => from != PortType.Ids,
+            PortType.Bool => numeric,
+            _ => false
+        };
     }
 
     private void Fixed(params (string name, PortType type, double value)[] ports)

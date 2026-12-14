@@ -25,6 +25,8 @@ public class RevitFluxApp : IExternalApplication
     private ExternalEvent? _toggleEvent;
     private ExternalEvent? _selectEvent;
     private readonly UI.SelectElementsHandler _selectHandler = new UI.SelectElementsHandler();
+    private ExternalEvent? _pickEvent;
+    private readonly Graphs.PickHandler _pickHandler = new Graphs.PickHandler();
     private UI.StatusPanelHost? _statusPanel;
     private Graphs.GraphCanvasHost? _canvas;
     private Graphs.GraphTool? _graphTool;
@@ -112,6 +114,7 @@ public class RevitFluxApp : IExternalApplication
 
             _toggleEvent = ExternalEvent.Create(new UI.ToggleServiceHandler());
             _selectEvent = ExternalEvent.Create(_selectHandler);
+            _pickEvent = ExternalEvent.Create(_pickHandler);
 
             // Create socket service but do NOT start automatically
             _socketService = new SocketService(_router, _port, instanceFolder: Core.Security.InstanceFile.DefaultFolder,
@@ -276,6 +279,17 @@ public class RevitFluxApp : IExternalApplication
         public System.Collections.Generic.IReadOnlyList<string> ToolNames() =>
             System.Linq.Enumerable.ToList(System.Linq.Enumerable.Where(_app._router!.GetAvailableToolNames(),
                 n => !_app._router.IsToolReadOnly(n) && Core.Graphs.CallHistory.Records(n) && n != "send_code_to_revit"));
+
+        public System.Collections.Generic.IReadOnlyList<string> ReadToolNames() =>
+            System.Linq.Enumerable.ToList(System.Linq.Enumerable.Where(_app._router!.GetAvailableToolNames(),
+                n => _app._router.IsToolReadOnly(n) && Core.Graphs.CallHistory.Records(n)));
+
+        public void Pick(Graphs.PickMode mode, Action<Graphs.PickResult> done)
+        {
+            _app._pickHandler.Set(mode, done);
+            if (_app._pickEvent?.Raise() is not ExternalEventRequest.Accepted and not ExternalEventRequest.Pending)
+                done(Graphs.PickResult.Fail("Revit is busy. Finish what is going on there and try again."));
+        }
 
         public Newtonsoft.Json.Linq.JObject Run(Core.Graphs.FluxGraph graph, string key, bool replace,
             System.Collections.Generic.IReadOnlyCollection<string> muted)

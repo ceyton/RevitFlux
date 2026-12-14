@@ -28,6 +28,8 @@ public sealed class NodeState
     public string? Message { get; set; }
     /// <summary>How many times a tool node ran (once per list item).</summary>
     public int Runs { get; set; }
+    /// <summary>How long the node took, in milliseconds.</summary>
+    public long Ms { get; set; }
     public Dictionary<string, JToken> Outputs { get; } = new Dictionary<string, JToken>();
 }
 
@@ -92,6 +94,7 @@ public sealed class GraphEvaluator
                 state.Status = NodeStatus.Skipped;
                 continue;
             }
+            var started = clock.ElapsedMilliseconds;
             try
             {
                 if (node.Kind == NodeKind.Tool)
@@ -100,9 +103,7 @@ public sealed class GraphEvaluator
                     {
                         state.Status = NodeStatus.Skipped;
                         state.Message = "Muted";
-                        state.Outputs["added"] = new JArray();
-                        state.Outputs["modified"] = new JArray();
-                        state.Outputs["result"] = new JArray();
+                        foreach (var output in node.OutputNames()) state.Outputs[output] = new JArray();
                         continue;
                     }
                     RunTool(graph, node, state, run);
@@ -118,6 +119,7 @@ public sealed class GraphEvaluator
                 state.Status = NodeStatus.Failed;
                 state.Message = ex.Message;
             }
+            state.Ms = clock.ElapsedMilliseconds - started;
 
             if (state.Status == NodeStatus.Failed)
             {
@@ -130,6 +132,37 @@ public sealed class GraphEvaluator
         run.ElapsedMs = clock.ElapsedMilliseconds;
         return run;
     }
+
+    /// <summary>A short look at a value for a tooltip: "12 ids: 345, 346, 347, …", a number, a point, a text.</summary>
+    public static string Preview(JToken? value, bool ids = false)
+    {
+        switch (value)
+        {
+            case null:
+                return "nothing";
+            case JArray list when list.Count == 0:
+                return ids ? "no elements" : "empty list";
+            case JArray list:
+            {
+                var head = string.Join(", ", list.Take(4).Select(t => Preview(t)));
+                var noun = ids ? (list.Count == 1 ? "id" : "ids") : (list.Count == 1 ? "item" : "items");
+                return $"{list.Count} {noun}: {head}{(list.Count > 4 ? ", …" : "")}";
+            }
+            case JObject o when o["x"] != null && o["y"] != null:
+                return $"({Number(o["x"])}, {Number(o["y"])}{(o["z"] != null ? ", " + Number(o["z"]) : "")})";
+            case JObject o:
+                var text = o.ToString(Newtonsoft.Json.Formatting.None);
+                return text.Length > 80 ? text.Substring(0, 77) + "…" : text;
+            case JValue v when v.Type is JTokenType.Float or JTokenType.Integer:
+                return Number(v);
+            default:
+                var s = value.ToString();
+                return s.Length > 80 ? s.Substring(0, 77) + "…" : s;
+        }
+    }
+
+    private static string Number(JToken? t) =>
+        t == null ? "?" : Math.Round(ToDouble(t), 3).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>Nodes in an order where every node comes after what feeds it; position breaks ties (left to right, top to bottom).</summary>
     public static List<GraphNode> Order(FluxGraph graph)
@@ -180,13 +213,17 @@ public sealed class GraphEvaluator
         // Ids inputs take a whole list; other inputs run the node once per item.
         var values = new List<(GraphInput input, JToken? value, bool perItem)>();
         var count = 1;
+        string? emptyIds = null;
         foreach (var input in node.Inputs)
         {
             var value = InputValue(graph, node, input, run);
             var wired = graph.Into(node.Id, input.Name).Any();
             if (input.Type == PortType.Ids)
             {
-                values.Add((input, Ids(value), false));
+                var ids = Ids(value);
+                // Wired elements that came out empty (nothing found, a muted node): nothing to act on.
+                if (wired && ids is JArray { Count: 0 }) emptyIds ??= input.Name;
+                values.Add((input, ids, false));
                 continue;
             }
             // A recorded list value (e.g. a color [r,g,b]) is one value; only wired lists iterate.
@@ -207,6 +244,11 @@ public sealed class GraphEvaluator
         if (count == 0)
         {
             state.Message = "No items: an empty list came in";
+            return;
+        }
+        if (emptyIds != null)
+        {
+            state.Message = $"No elements came into {emptyIds}: not run";
             return;
         }
         if (run.ToolCalls + count > MaxToolCalls)
@@ -237,8 +279,61 @@ public sealed class GraphEvaluator
             foreach (var id in outcome.Modified) run.ModifiedIds.Add(id);
             results.Add(outcome.Result ?? JValue.CreateNull());
         }
-        state.Message = Describe(added.Count, modified.Count, count);
+        if (node.Reads)
+        {
+            var found = FoundIds(results);
+            state.Outputs["ids"] = found;
+            state.Message = found.Count == 0 ? "Found nothing" : $"Found {found.Count}" + (count > 1 ? $" · {count} runs" : "");
+        }
+        else state.Message = Describe(added.Count, modified.Count, count);
         if (count == 1) state.Outputs["result"] = results[0];
+    }
+
+    private static readonly HashSet<string> IdFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "id", "elementId", "elementIds", "ids", "createdElementIds", "createdIds", "newIds" };
+
+    /// <summary>
+    /// The element ids in a reply: values of id fields (id, elementId, elementIds, ...) at any
+    /// depth, and the id column of a table {columns, rows}. Each id once, in order.
+    /// </summary>
+    public static JArray FoundIds(JToken? reply)
+    {
+        var seen = new HashSet<long>();
+        var ids = new JArray();
+        void Add(JToken? t)
+        {
+            switch (t)
+            {
+                case JArray a: foreach (var x in a) Add(x); break;
+                case JValue v when v.Type == JTokenType.Integer:
+                    var n = v.Value<long>();
+                    if (n > 0 && seen.Add(n)) ids.Add(n);
+                    break;
+            }
+        }
+        void Walk(JToken? t)
+        {
+            switch (t)
+            {
+                case JArray a:
+                    foreach (var x in a) Walk(x);
+                    break;
+                case JObject o:
+                    if (o["columns"] is JArray columns && o["rows"] is JArray rows)
+                    {
+                        var at = columns.Select(c => c.ToString()).ToList().FindIndex(c => IdFields.Contains(c));
+                        if (at >= 0) foreach (var row in rows.OfType<JArray>()) if (row.Count > at) Add(row[at]);
+                    }
+                    foreach (var p in o.Properties())
+                    {
+                        if (IdFields.Contains(p.Name)) Add(p.Value);
+                        else if (p.Value is JObject or JArray) Walk(p.Value);
+                    }
+                    break;
+            }
+        }
+        Walk(reply);
+        return ids;
     }
 
     private static string Describe(int added, int modified, int runs)
@@ -397,6 +492,13 @@ public sealed class GraphEvaluator
                 var picked = index is JArray many ? new JArray(many.Select(Pick)) : Pick(index);
                 state.Outputs["item"] = picked;
                 state.Message = Preview(picked);
+                break;
+            }
+            case NodeKind.Elements:
+            {
+                var ids = new JArray((node.Ids ?? new List<long>()).Select(id => (object)id).ToArray());
+                state.Outputs["elements"] = ids;
+                state.Message = ids.Count == 0 ? "Nothing picked" : null;
                 break;
             }
             case NodeKind.Watch:

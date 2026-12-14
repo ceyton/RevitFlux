@@ -43,9 +43,14 @@ public sealed class FluxExpression
         Variables = variables;
     }
 
+    public const int MaxLength = 2000;
+    public const int MaxDepth = 64;
+
     /// <exception cref="FormatException">The formula is not valid; the message says where.</exception>
     public static FluxExpression Parse(string text)
     {
+        // Parsing and evaluating recurse: a bounded formula cannot overflow Revit's stack.
+        if ((text ?? "").Length > MaxLength) throw new FormatException($"The formula is longer than {MaxLength} characters");
         var parser = new Parser(text ?? "");
         var root = parser.ParseAll();
         return new FluxExpression(text ?? "", root, parser.Variables);
@@ -177,12 +182,19 @@ public sealed class FluxExpression
             return left;
         }
 
+        private int _depth;
+
         private Node Signed()
         {
-            Skip();
-            if (_i < _s.Length && _s[_i] == '-') { _i++; return new Unary(Signed()); }
-            if (_i < _s.Length && _s[_i] == '+') { _i++; return Signed(); }
-            return Power();
+            if (++_depth > MaxDepth) throw new FormatException($"The formula nests deeper than {MaxDepth} levels");
+            try
+            {
+                Skip();
+                if (_i < _s.Length && _s[_i] == '-') { _i++; return new Unary(Signed()); }
+                if (_i < _s.Length && _s[_i] == '+') { _i++; return Signed(); }
+                return Power();
+            }
+            finally { _depth--; }
         }
 
         /// <summary>Binds tighter than a sign: -2^2 is -4, 2^-1 is 0.5.</summary>

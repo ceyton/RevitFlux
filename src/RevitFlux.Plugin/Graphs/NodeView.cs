@@ -46,39 +46,49 @@ public sealed class NodeView
     private readonly TextBlock _subtitle = new TextBlock { FontSize = 11, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly Ellipse _dot = new Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 4, 0) };
     private readonly TextBlock _message = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 12, 10), Visibility = Visibility.Collapsed };
-    private readonly Border _bar = new Border { Height = 3, CornerRadius = new CornerRadius(7, 7, 0, 0) };
+    private readonly bool _panel;
     private bool _selected;
+    private bool _hovered;
     private NodeStatus? _status;
     private bool _rangeOpen;
 
-    public NodeView(GraphNode node, FluxGraph graph)
+    /// <summary>
+    /// A node's card; with <paramref name="panel"/> only its editors, without ports or frame, for
+    /// the properties panel (the same node, edited from the side).
+    /// </summary>
+    public NodeView(GraphNode node, FluxGraph graph, bool panel = false)
     {
         Node = node;
         _graph = graph;
+        _panel = panel;
 
         Root = new Border
         {
-            Width = node.Kind == NodeKind.Tool ? ToolWidth : ValueWidth,
+            Width = panel ? double.NaN : node.Kind == NodeKind.Tool ? ToolWidth : ValueWidth,
             CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
+            BorderThickness = new Thickness(panel ? 0 : 1),
             SnapsToDevicePixels = true
         };
-        Root.SetResourceReference(Border.BackgroundProperty, "CardBackground");
+        if (!panel) Root.SetResourceReference(Border.BackgroundProperty, "NodeBackground");
         AutomationProperties.SetName(Root, node.DisplayTitle);
 
         var stack = new StackPanel();
         Root.Child = stack;
-        _bar.SetResourceReference(Border.BackgroundProperty, BarBrush(node.Kind));
-        stack.Children.Add(_bar);
 
-        Header = new Grid { Background = Brushes.Transparent, Cursor = Cursors.SizeAll, Margin = new Thickness(10, 6, 4, 6) };
+        Header = new Grid { Background = Brushes.Transparent, Cursor = Cursors.SizeAll, Margin = new Thickness(10, 8, 4, 8) };
         Header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var glyph = new TextBlock { Text = Glyph(node.Kind), FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-        glyph.SetResourceReference(TextBlock.ForegroundProperty, BarBrush(node.Kind));
-        Header.Children.Add(glyph);
+        // The kind's glyph on a soft chip of its color.
+        var chip = new Grid { Width = 24, Height = 24, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        var tint = new Border { CornerRadius = new CornerRadius(6), Opacity = 0.14 };
+        tint.SetResourceReference(Border.BackgroundProperty, BarBrush(node));
+        chip.Children.Add(tint);
+        var glyph = new TextBlock { Text = Glyph(node), FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        glyph.SetResourceReference(TextBlock.ForegroundProperty, BarBrush(node));
+        chip.Children.Add(glyph);
+        Header.Children.Add(chip);
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         _title.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
         _subtitle.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
@@ -88,16 +98,23 @@ public sealed class NodeView
         Header.Children.Add(titles);
         Grid.SetColumn(_dot, 2);
         Header.Children.Add(_dot);
-        MenuButton = new Button { Content = "", ToolTip = "Node menu", Width = 26, Height = 26, FontSize = 12 };
+        MenuButton = new Button { Content = "", ToolTip = "Node menu", Width = 24, Height = 24, FontSize = 12 };
         AutomationProperties.SetName(MenuButton, "Node menu");
         MenuButton.SetResourceReference(FrameworkElement.StyleProperty, "IconButton");
         Grid.SetColumn(MenuButton, 3);
         Header.Children.Add(MenuButton);
-        stack.Children.Add(Header);
-
-        var line = new Rectangle { Height = 1 };
-        line.SetResourceReference(Shape.FillProperty, "Divider");
-        stack.Children.Add(line);
+        if (!panel)
+        {
+            stack.Children.Add(Header);
+            var line = new Rectangle { Height = 1 };
+            line.SetResourceReference(Shape.FillProperty, "NodeStroke");
+            stack.Children.Add(line);
+        }
+        else
+        {
+            _body.Margin = new Thickness(0);
+            _message.Margin = new Thickness(0, 6, 0, 0);
+        }
         stack.Children.Add(_body);
         _message.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
         stack.Children.Add(_message);
@@ -119,15 +136,50 @@ public sealed class NodeView
     public event Action? PortsChanged;
     /// <summary>The header was double-clicked.</summary>
     public event Action? RenameRequested;
+    /// <summary>A button on the card: pick, selection, clear, pick-point.</summary>
+    public event Action<string>? ActionRequested;
 
     /// <summary>Elements the last run of this node added, for Select in Revit.</summary>
     public List<long> LastAdded { get; } = new List<long>();
+
+    private readonly Dictionary<string, string> _previews = new Dictionary<string, string>();
+
+    /// <summary>What each output gave on the last run; shown when the pointer rests on its dot.</summary>
+    public void SetPreviews(JObject? previews)
+    {
+        _previews.Clear();
+        if (previews != null)
+            foreach (var p in previews.Properties()) _previews[p.Name] = p.Value.ToString();
+        UpdatePortTips();
+    }
+
+    private void UpdatePortTips()
+    {
+        foreach (var pair in OutPorts)
+            if (pair.Value.Tag is PortRef port)
+                pair.Value.ToolTip = PortTip(port) + (_previews.TryGetValue(pair.Key, out var p) ? "\nLast run: " + p : "");
+    }
 
     public bool Selected
     {
         get => _selected;
         set { _selected = value; ApplyBorder(); }
     }
+
+    /// <summary>The pointer is over the card: a thin blue outline, as Figma shows what a click would select.</summary>
+    public bool Hovered
+    {
+        get => _hovered;
+        set
+        {
+            if (_hovered == value) return;
+            _hovered = value;
+            ApplyBorder();
+        }
+    }
+
+    /// <summary>What each output gave on the last run (port, short text).</summary>
+    public IReadOnlyDictionary<string, string> Previews => _previews;
 
     public void SetState(NodeStatus? status, string? message)
     {
@@ -160,20 +212,40 @@ public sealed class NodeView
 
     private void ApplyBorder()
     {
-        Root.BorderThickness = new Thickness(_selected || _status == NodeStatus.Failed ? 2 : 1);
+        if (_panel) return;
+        var thick = _selected || _status == NodeStatus.Failed;
+        Root.BorderThickness = new Thickness(thick ? 2 : 1);
         Root.SetResourceReference(Border.BorderBrushProperty,
-            _selected ? "Accent" : _status == NodeStatus.Failed ? "ErrorText" : "CardStroke");
+            _selected ? "Selection" : _status == NodeStatus.Failed ? "ErrorText" : _hovered ? "Selection" : "NodeStroke");
         // Keep the content still when the border grows.
-        Root.Padding = new Thickness(_selected || _status == NodeStatus.Failed ? 0 : 1);
+        Root.Padding = new Thickness(thick ? 0 : 1);
     }
 
-    private static string BarBrush(NodeKind kind) => kind switch
+    /// <summary>The color of a node: tools by what they do, values by the kind of value they give.</summary>
+    private static string BarBrush(GraphNode node) => node.Kind switch
     {
-        NodeKind.Tool => "Accent",
-        NodeKind.Number or NodeKind.Toggle or NodeKind.Text => "SuccessText",
-        NodeKind.Watch => "TextSecondary",
-        _ => "WarningText"
+        NodeKind.Tool => node.Reads ? "PortIds" : "Accent",
+        NodeKind.Number or NodeKind.Series or NodeKind.Range or NodeKind.Expression => "PortNumber",
+        NodeKind.Toggle => "PortBool",
+        NodeKind.Text => "PortText",
+        NodeKind.Point => "PortPoint",
+        NodeKind.Elements => "PortIds",
+        _ => "PortAny"
     };
+
+    /// <summary>The color of a port and its wires, by the kind of value.</summary>
+    public static string PortBrush(PortType type) => type switch
+    {
+        PortType.Number or PortType.Integer => "PortNumber",
+        PortType.Point => "PortPoint",
+        PortType.Ids => "PortIds",
+        PortType.Text => "PortText",
+        PortType.Bool => "PortBool",
+        _ => "PortAny"
+    };
+
+    private static string Glyph(GraphNode node) =>
+        NodeLibrary.GlyphFor(node) ?? (node.Kind == NodeKind.Tool && node.Reads ? "\uE71C" : Glyph(node.Kind));
 
     public static string Glyph(NodeKind kind) => kind switch
     {
@@ -187,17 +259,24 @@ public sealed class NodeView
         NodeKind.Expression => "",
         NodeKind.Watch => "",
         NodeKind.Item => "",
+        NodeKind.Elements => "\uE8B0",
         _ => ""
     };
 
     /// <summary>Rebuilds the rows: after a wire change, an expression edit, or a rename.</summary>
     public void Build()
     {
+        BuildBody();
+        UpdatePortTips();
+    }
+
+    private void BuildBody()
+    {
         InPorts.Clear();
         OutPorts.Clear();
         _body.Children.Clear();
         _title.Text = Node.DisplayTitle;
-        _subtitle.Text = Node.Kind == NodeKind.Tool ? Node.Tool ?? "" : Node.IsParameter && !string.IsNullOrEmpty(Node.Name) ? "Parameter" : KindLabel(Node.Kind);
+        _subtitle.Text = Node.Kind == NodeKind.Tool ? (Node.Reads ? "Reads · " : "") + (Node.Tool ?? "") : Node.IsParameter && !string.IsNullOrEmpty(Node.Name) ? "Parameter" : KindLabel(Node.Kind);
         _subtitle.Visibility = string.IsNullOrEmpty(_subtitle.Text) ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetName(Root, Node.DisplayTitle);
 
@@ -209,10 +288,32 @@ public sealed class NodeView
                     _body.Children.Add(Note("No inputs. Use Edit arguments in the node menu."));
                 var hidden = Node.Args == null ? 0 : Math.Max(0, CountValues(Node.Args) - Node.Inputs.Count);
                 if (hidden > 0) _body.Children.Add(Note($"{hidden} more value{(hidden == 1 ? "" : "s")} kept as recorded"));
-                _body.Children.Add(Divider());
-                _body.Children.Add(OutputRow("added", "Added elements"));
-                _body.Children.Add(OutputRow("modified", "Changed elements"));
-                _body.Children.Add(OutputRow("result", "Reply"));
+                if (!_panel) _body.Children.Add(Divider());
+                if (Node.Reads)
+                {
+                    _body.Children.Add(OutputRow("ids", "Found elements"));
+                    _body.Children.Add(OutputRow("result", "Reply"));
+                }
+                else
+                {
+                    _body.Children.Add(OutputRow("added", "Added elements"));
+                    _body.Children.Add(OutputRow("modified", "Changed elements"));
+                    _body.Children.Add(OutputRow("result", "Reply"));
+                }
+                break;
+            case NodeKind.Elements:
+                BuildElements();
+                break;
+            case NodeKind.Point:
+                foreach (var input in Node.Inputs) _body.Children.Add(InputRow(input));
+                if (!Node.Inputs.Any(i => _graph.Into(Node.Id, i.Name).Any()))
+                {
+                    var pick = SmallButton("\uE81D", "Pick in Revit", "Click a point in a Revit view (a plan works best). Esc cancels.");
+                    pick.Click += (_, _) => ActionRequested?.Invoke("pick-point");
+                    pick.HorizontalAlignment = HorizontalAlignment.Left;
+                    _body.Children.Add(Row(pick, null, null));
+                }
+                _body.Children.Add(OutputRow("point", "Point"));
                 break;
             case NodeKind.Number:
                 BuildNumber();
@@ -280,6 +381,53 @@ public sealed class NodeView
         NodeKind.Item => "One item of a list",
         _ => ""
     };
+
+    /// <summary>Elements: how many and of what, buttons to pick, take the selection, clear.</summary>
+    private void BuildElements()
+    {
+        var ids = Node.Ids ?? new List<long>();
+        var summary = new TextBlock { FontSize = 13, TextWrapping = TextWrapping.Wrap };
+        summary.SetResourceReference(TextBlock.ForegroundProperty, ids.Count == 0 ? "TextSecondary" : "TextPrimary");
+        summary.Text = ids.Count == 0 ? "Nothing picked yet" : $"{ids.Count} element{(ids.Count == 1 ? "" : "s")}";
+        if (ids.Count > 0)
+            summary.ToolTip = "Ids: " + string.Join(", ", ids.Take(40)) + (ids.Count > 40 ? $", … ({ids.Count - 40} more)" : "");
+        var texts = new StackPanel();
+        texts.Children.Add(summary);
+        if (ids.Count > 0 && !string.IsNullOrEmpty(Node.Text))
+        {
+            var detail = Label(Node.Text!);
+            detail.TextWrapping = TextWrapping.Wrap;
+            texts.Children.Add(detail);
+        }
+        _body.Children.Add(Row(texts, null, null));
+
+        var buttons = new WrapPanel { Margin = new Thickness(0, 4, 0, 2) };
+        var pick = SmallButton("\uE8B0", "Pick", "Pick elements in Revit, then click Finish on Revit's options bar. Esc cancels.");
+        pick.Click += (_, _) => ActionRequested?.Invoke("pick");
+        buttons.Children.Add(pick);
+        var selection = SmallButton("\uE762", "Use selection", "Take what is selected in Revit now");
+        selection.Click += (_, _) => ActionRequested?.Invoke("selection");
+        buttons.Children.Add(selection);
+        if (ids.Count > 0)
+        {
+            var clear = SmallButton("\uE894", "Clear", "Forget the picked elements");
+            clear.Click += (_, _) => ActionRequested?.Invoke("clear");
+            buttons.Children.Add(clear);
+        }
+        _body.Children.Add(Row(buttons, null, null));
+        _body.Children.Add(OutputRow("elements", "Elements"));
+    }
+
+    private static Button SmallButton(string glyph, string text, string tip)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        var icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+        panel.Children.Add(icon);
+        panel.Children.Add(new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+        var button = new Button { Content = panel, Padding = new Thickness(8, 3, 10, 3), Margin = new Thickness(0, 0, 6, 4), ToolTip = tip, MinHeight = 26 };
+        AutomationProperties.SetName(button, text);
+        return button;
+    }
 
     private static int CountValues(JObject args) => ArgPaths.Inputs(args, out var more).Count + more;
 
@@ -369,7 +517,7 @@ public sealed class NodeView
         }
 
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Node.Kind == NodeKind.Tool ? 96 : 64) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_panel ? 92 : Node.Kind == NodeKind.Tool ? 96 : 64) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.Children.Add(label);
         if (editor != null)
@@ -475,8 +623,9 @@ public sealed class NodeView
     private Grid Row(UIElement content, GraphInput? input, string? output)
     {
         var grid = new Grid { Margin = new Thickness(0, 2, 0, 2), MinHeight = 28 };
-        var inner = new Border { Padding = new Thickness(14, 0, 14, 0), Child = content, VerticalAlignment = VerticalAlignment.Center };
+        var inner = new Border { Padding = new Thickness(_panel ? 0 : 14, 0, _panel ? 0 : 14, 0), Child = content, VerticalAlignment = VerticalAlignment.Center };
         grid.Children.Add(inner);
+        if (_panel) return grid;
         if (input != null)
         {
             var dot = Port(new PortRef(this, input.Name, false, input.Type), _graph.Into(Node.Id, input.Name).Any());
@@ -498,6 +647,8 @@ public sealed class NodeView
 
     private UIElement OutputRow(string port, string label)
     {
+        // The properties panel lists outputs on its own, with what each gave on the last run.
+        if (_panel) return new Grid { Visibility = Visibility.Collapsed };
         var text = Label(label);
         text.HorizontalAlignment = HorizontalAlignment.Right;
         return Row(text, null, port);
@@ -513,15 +664,28 @@ public sealed class NodeView
             VerticalAlignment = VerticalAlignment.Center,
             Tag = port,
             Cursor = Cursors.Cross,
-            ToolTip = port.IsOutput ? $"{port.Name}: drag to an input" : $"{port.Name}: drop an output here"
+            ToolTip = PortTip(port)
         };
-        dot.SetResourceReference(Shape.StrokeProperty, port.Type == PortType.Ids ? "Accent" : "TextSecondary");
-        dot.SetResourceReference(Shape.FillProperty, connected ? (port.Type == PortType.Ids ? "Accent" : "TextSecondary") : "CardBackground");
+        dot.SetResourceReference(Shape.StrokeProperty, PortBrush(port.Type));
+        dot.SetResourceReference(Shape.FillProperty, connected ? PortBrush(port.Type) : "NodeBackground");
         AutomationProperties.SetName(dot, (port.IsOutput ? "Output " : "Input ") + port.Name);
         dot.MouseEnter += (_, _) => { dot.Width = dot.Height = PortSize + 4; };
         dot.MouseLeave += (_, _) => { dot.Width = dot.Height = PortSize; };
         return dot;
     }
+
+    private static string PortTip(PortRef port) => port.IsOutput
+        ? $"{port.Name} ({TypeName(port.Type)}): drag to an input, or to empty space for suggestions"
+        : $"{port.Name} ({TypeName(port.Type)}): drag from here to empty space for nodes that can feed it";
+
+    private static string TypeName(PortType type) => type switch
+    {
+        PortType.Ids => "elements",
+        PortType.Integer => "whole number",
+        PortType.Bool => "on/off",
+        PortType.Any => "any value",
+        _ => type.ToString().ToLowerInvariant()
+    };
 
     private static TextBlock Label(string text)
     {
@@ -541,13 +705,13 @@ public sealed class NodeView
     private static UIElement Divider()
     {
         var r = new Rectangle { Height = 1, Margin = new Thickness(14, 6, 14, 4) };
-        r.SetResourceReference(Shape.FillProperty, "Divider");
+        r.SetResourceReference(Shape.FillProperty, "NodeStroke");
         return r;
     }
 
     private static TextBox SmallBox(string text, string name)
     {
-        var box = new TextBox { Text = text, FontSize = 12, Padding = new Thickness(6, 2, 6, 2), MinHeight = 24 };
+        var box = new TextBox { Text = text, FontSize = 12, Padding = new Thickness(6, 3, 6, 3), MinHeight = 26 };
         AutomationProperties.SetName(box, name);
         return box;
     }
@@ -635,7 +799,7 @@ public sealed class NodeView
             value = f.Evaluate(new Dictionary<string, double>());
             return !double.IsNaN(value) && !double.IsInfinity(value);
         }
-        catch (FormatException) { return false; }
+        catch (Exception ex) when (ex is FormatException or ArgumentException or OverflowException) { return false; }
     }
 
     /// <summary>Dragging the label left or right changes the number, one step per 4 pixels.</summary>

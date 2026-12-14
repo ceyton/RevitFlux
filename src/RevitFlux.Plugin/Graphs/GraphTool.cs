@@ -65,13 +65,15 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
                 "history" => History(input),
                 "create" => Create(input),
                 "save" => Save(input),
+                "edit" => Edit(input),
+                "nodes" => Nodes(input),
                 "get" => Get(input),
                 "list" => List(),
                 "run" => Run(input, session),
                 "bake" => Bake(input),
                 "show" => Show(input),
                 "delete" => Delete(input, session),
-                _ => Fail($"Unknown action '{action}'. Use history, create, save, get, list, run, bake, show or delete.")
+                _ => Fail($"Unknown action '{action}'. Use history, create, save, edit, nodes, get, list, run, bake, show or delete.")
             };
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException or Newtonsoft.Json.JsonException or System.IO.IOException)
@@ -164,6 +166,39 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         try { GraphEvaluator.Order(graph); }
         catch (InvalidOperationException ex) { return Fail(ex.Message); }
         return Finish(graph, input, problems);
+    }
+
+    /// <summary>Small edits (add, wire, unwire, set, remove) to a saved graph, all or nothing.</summary>
+    private CortexResult<object> Edit(JObject input)
+    {
+        if (input["ops"] is not JArray ops || ops.Count == 0) return Fail("edit needs ops: [{add|wire|unwire|set|remove ...}]");
+        var graph = Load(input, out var error);
+        if (graph == null)
+        {
+            // A new graph by that name.
+            var name = input["name"]?.Value<string>();
+            if (string.IsNullOrWhiteSpace(name)) return Fail(error!);
+            graph = new FluxGraph { Name = name!.Trim() };
+        }
+        var edited = GraphPatch.Apply(graph, ops, _router.HasTool, out var refs, out var problems);
+        if (problems.Count > 0)
+            return Fail("Nothing was changed: " + string.Join("; ", problems.Take(8)) + (problems.Count > 8 ? $" (+{problems.Count - 8} more)" : ""),
+                "action nodes lists library entries with their ports.");
+        var result = Finish(edited, input, new List<string>());
+        if (result.Data is JObject o && refs.Count > 0) o["refs"] = JObject.FromObject(refs);
+        return result;
+    }
+
+    /// <summary>Library entries for a search, with typed ports, so wires can be planned without trial runs.</summary>
+    private static CortexResult<object> Nodes(JObject input)
+    {
+        var query = input["query"]?.Value<string>();
+        const int max = 25;
+        var found = NodeLibrary.Search(NodeLibrary.Entries, query, int.MaxValue);
+        var result = new JObject { ["nodes"] = new JArray(found.Take(max).Select(NodeLibrary.Describe)) };
+        if (found.Count > max) result["note"] = $"First {max} of {found.Count}; narrow the query.";
+        result["other"] = "Any tool: edit op {add, tool, args}; its inputs come from args.";
+        return CortexResult<object>.Ok(result);
     }
 
     private CortexResult<object> Finish(FluxGraph graph, JObject input, List<string> problems)
@@ -331,7 +366,21 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
                 if (!run.Success && pair.Value.Status == NodeStatus.Done && pair.Value.Runs > 0) message = "Undone: a later node failed";
                 if (message != null) o["message"] = message;
                 if (pair.Value.Runs > 0) o["runs"] = pair.Value.Runs;
+                if (pair.Value.Ms > 0) o["ms"] = pair.Value.Ms;
+                if (pair.Value.Outputs.Count > 0)
+                {
+                    var preview = new JObject();
+                    var source = graph.Node(pair.Key);
+                    foreach (var output in pair.Value.Outputs)
+                    {
+                        var isIds = source != null && !(source.Kind == NodeKind.Tool && output.Key == "result")
+                                    && GraphNode.OutputType(source.Kind, output.Key) == PortType.Ids;
+                        preview[output.Key] = GraphEvaluator.Preview(output.Value, isIds);
+                    }
+                    o["preview"] = preview;
+                }
                 if (run.Success && pair.Value.Outputs.TryGetValue("added", out var added) && added is JArray a && a.Count > 0) o["added"] = new JArray(a.Take(5000));
+                if (pair.Value.Outputs.TryGetValue("ids", out var found) && found is JArray f && f.Count > 0) o["found"] = new JArray(f.Take(5000));
                 nodes[pair.Key] = o;
             }
             result["nodes"] = nodes;

@@ -26,4 +26,27 @@
     <SolidColorBrush x:Key="ErrorText" Color="#FFB4AB"/>
     <SolidColorBrush x:Key="ErrorBackground" Color="#47241F"/>
     <SolidColorBrush x:Key="ScrollThumb" Color="#6A7585"/>
+    <!-- Node canvas: one color per kind of value. -->
+    <SolidColorBrush x:Key="PortNumber" Color="#5FD4B8"/>
+    <SolidColorBrush x:Key="PortPoint" Color="#FFB067"/>
+    <SolidColorBrush x:Key="PortIds" Color="#6BA6FF"/>
+    <SolidColorBrush x:Key="PortText" Color="#C9A0FF"/>
+    <SolidColorBrush x:Key="PortBool" Color="#FF8FB8"/>
+    <SolidColorBrush x:Key="PortAny" Color="#9AA4B2"/>
+    <SolidColorBrush x:Key="CanvasDot" Color="#383838"/>
+    <!-- Canvas window (Figma-like): neutral greys, one blue for selection, red-orange guides. -->
+    <SolidColorBrush x:Key="CanvasBackground" Color="#1E1E1E"/>
+    <SolidColorBrush x:Key="PanelBackground" Color="#2C2C2C"/>
+    <SolidColorBrush x:Key="PanelStroke" Color="#3D3D3D"/>
+    <SolidColorBrush x:Key="NodeBackground" Color="#2C2C2C"/>
+    <SolidColorBrush x:Key="NodeStroke" Color="#444444"/>
+    <SolidColorBrush x:Key="Selection" Color="#0C8CE9"/>
+    <SolidColorBrush x:Key="SelectionFill" Color="#1F0C8CE9"/>
+    <SolidColorBrush x:Key="Guide" Color="#F24822"/>
+    <SolidColorBrush x:Key="ToolActive" Color="#0C8CE9"/>
+    <SolidColorBrush x:Key="ToastBackground" Color="#F5F5F5"/>
+    <SolidColorBrush x:Key="ToastText" Color="#1E1E1E"/>
+    <SolidColorBrush x:Key="InputBackground" Color="#383838"/>
+    <SolidColorBrush x:Key="InputHover" Color="#444444"/>
+    <SolidColorBrush x:Key="InputStroke" Color="Transparent"/>
 </ResourceDictionary>
