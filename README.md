@@ -29,8 +29,12 @@ document it with dedicated tools, while you stay in control of what runs.
 ## How it works
 
 ```
-AI assistant  ──MCP (stdio)──▶  RevitFlux.Server  ──TCP 127.0.0.1:8090──▶  RevitFlux add-in  ──▶  Revit API
+AI assistant  ──MCP (stdio)──▶  RevitFlux.Server  ──named pipe (or TCP 127.0.0.1:8090)──▶  RevitFlux add-in  ──▶  Revit API
 ```
+
+Several Revits (also different versions) can run RevitFlux at once: each serves its own pipe and announces itself in
+`~/.revitflux/instances`. The server uses the only one, else the one last in front, and stays with it; `document`
+(through `find_tools`) has `instances` and `use` to see and switch them.
 
 | Component | Description |
 |---|---|
@@ -110,7 +114,7 @@ Settings are in `~/.revitflux/settings.json` and in the Settings window.
 
 | Setting | Default | Description |
 |---|---|---|
-| `Port` | `8090` | Local port the add-in listens on. |
+| `Port` | `8090` | Local port the first Revit also listens on (fallback for older servers). |
 | `EnableCodeExecution` | `false` | Allow the `send_code_to_revit` script tool. |
 | `SkipScriptConfirmation` | `false` | Run scripts without asking in Revit. Use only on a copy of a model. |
 | `ScriptFolders` | `[]` | Extra folders scripts may read and write. |
@@ -120,9 +124,9 @@ Environment variables: `REVITFLUX_PORT` overrides the port, and `REVITFLUX_HOME`
 
 ## Security
 
-- The add-in accepts connections from `127.0.0.1` only.
-- Each time it starts listening it writes a new random key to `~/.revitflux/session.key`. Requests without that key are
-  refused. Install the add-in and the server together so their versions match.
+- The add-in accepts connections from `127.0.0.1` only, and its named pipe from the current Windows user only.
+- Each time it starts listening it makes a new random key and writes it to its file in `~/.revitflux/instances` (and to
+  `~/.revitflux/session.key` when it holds the TCP port). Requests without that key are refused. Install the add-in and the server together so their versions match.
 - Script execution is off by default, runs sandboxed, and asks for confirmation unless you turn that off.
 - Failed calls are logged locally in `~/.revitflux/issues`. These logs can contain project data; keep them private.
 

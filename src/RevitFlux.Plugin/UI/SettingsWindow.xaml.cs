@@ -114,7 +114,7 @@ public partial class SettingsWindow : Window
         StatusText.SetResourceReference(TextBlock.ForegroundProperty, color);
         StatusTitle.Text = on ? "Ready for your AI assistant" : "Not connected";
         StatusDetail.Text = on
-            ? $"Listening on this computer only, port {_host.Port}."
+            ? (_host.Port > 0 ? $"Listening on this computer only, port {_host.Port}." : "Listening on this computer only (pipe; another Revit has the port).")
             : "Open a project, then turn RevitFlux on. It is off each time Revit starts.";
         ToggleGlyph.Text = on ? "\uE71A" : "\uE768";
         ToggleText.Text = on ? "Turn off" : "Turn on";

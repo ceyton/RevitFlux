@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Text;
 using Newtonsoft.Json;
@@ -6,47 +7,74 @@ using Newtonsoft.Json.Linq;
 namespace RevitFlux.Server.Connection;
 
 /// <summary>
-/// TCP bridge to the RevitFlux plugin running inside Revit.
+/// Bridge to the RevitFlux plugin running inside Revit, over its named pipe or TCP.
 /// Sends JSON-RPC requests and reads line-delimited responses.
 /// </summary>
 public sealed class RevitBridge : IDisposable
 {
     private readonly string _host;
     private readonly int _port;
+    private readonly string? _pipeName;
+    private readonly string? _key;
     private readonly TimeSpan _commandTimeout;
-    private TcpClient? _client;
+    private IDisposable? _connection;
     private StreamReader? _reader;
     private StreamWriter? _writer;
     private int _requestCounter;
 
-    public RevitBridge(string host = "127.0.0.1", int port = 8090, int commandTimeoutSeconds = 300)
+    /// <param name="pipeName">Connect to this pipe instead of TCP.</param>
+    /// <param name="key">Session key to send; null reads ~/.revitflux/session.key (TCP).</param>
+    public RevitBridge(string host = "127.0.0.1", int port = 8090, int commandTimeoutSeconds = 300,
+        string? pipeName = null, string? key = null)
     {
         _host = host;
         _port = port;
+        _pipeName = pipeName;
+        _key = key;
         _commandTimeout = TimeSpan.FromSeconds(commandTimeoutSeconds);
     }
 
+    private string Endpoint => _pipeName != null ? $"pipe {_pipeName}" : $"{_host}:{_port}";
+
     private async Task EnsureConnectedAsync(CancellationToken ct)
     {
-        if (_client is { Connected: true }) return;
+        if (_reader != null) return;
 
         Disconnect();
-        _client = new TcpClient();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(5));
+        Stream stream;
         try
         {
-            await _client.ConnectAsync(_host, _port, cts.Token);
+            if (_pipeName != null)
+            {
+                // CurrentUserOnly: refuse a pipe of that name created by another user.
+                var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                _connection = pipe;
+                await pipe.ConnectAsync(cts.Token);
+                stream = pipe;
+            }
+            else
+            {
+                var client = new TcpClient();
+                _connection = client;
+                await client.ConnectAsync(_host, _port, cts.Token);
+                stream = client.GetStream();
+            }
         }
         catch (SocketException ex)
         {
             throw new RevitUnreachableException($"SocketError: {ex.SocketErrorCode}", ex);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            throw new RevitUnreachableException(ex.Message, ex);
+        }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
             throw new RevitUnreachableException("connection attempt timed out", ex);
         }
-        var stream = _client.GetStream();
         _reader = new StreamReader(stream, Encoding.UTF8);
         _writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
     }
@@ -64,8 +92,8 @@ public sealed class RevitBridge : IDisposable
         }
         catch (RevitUnreachableException ex)
         {
-            return Failure("RevitNotConnected",
-                $"RevitFlux is not reachable on {_host}:{_port} ({ex.Message}). Nothing was run.",
+            return Failure(NotConnected,
+                $"RevitFlux is not reachable on {Endpoint} ({ex.Message}). Nothing was run.",
                 "Ask the user to open Revit with a project and click RevitFlux Switch on the RevitFlux ribbon tab " +
                 "(it is off each time Revit starts), then retry. If the port was changed, check REVITFLUX_PORT " +
                 "and ~/.revitflux/settings.json.");
@@ -78,7 +106,7 @@ public sealed class RevitBridge : IDisposable
             ["method"] = method,
             ["params"] = parameters,
             ["id"] = id,
-            ["key"] = ReadKey()
+            ["key"] = _key ?? ReadKey()
         };
         var sent = false;
 
@@ -126,7 +154,7 @@ public sealed class RevitBridge : IDisposable
                 if (err["code"]?.Type == JTokenType.Integer && err["code"]!.Value<int>() == KeyRejected)
                     return Failure("KeyRejected",
                         "The RevitFlux add-in rejected the session key. Nothing was run.",
-                        $"The key in {KeyPath} is written when RevitFlux is switched on. Switch it off and on in Revit; " +
+                        $"The key ({(_pipeName != null ? "instances folder" : KeyPath)}) is written when RevitFlux is switched on. Switch it off and on in Revit; " +
                         "if that does not help, the add-in and this server are from different builds: run deploy.ps1.");
                 var errorPayload = err["data"] is JObject structured
                     ? (JToken)structured.DeepClone()
@@ -144,6 +172,8 @@ public sealed class RevitBridge : IDisposable
             return response["result"] ?? JValue.CreateNull();
         }
     }
+
+    internal const string NotConnected = "RevitNotConnected";
 
     /// <summary>JSON-RPC error code the plugin returns for a missing or wrong key.</summary>
     private const int KeyRejected = -32001;
@@ -164,7 +194,7 @@ public sealed class RevitBridge : IDisposable
     private const string OutcomeUnknown =
         "Do not retry blindly: check the model first. Also check that Revit is still open and not showing a dialog.";
 
-    private static JObject Failure(string code, string message, string suggestion) => new()
+    internal static JObject Failure(string code, string message, string suggestion) => new()
     {
         ["success"] = false,
         ["error"] = new JObject { ["code"] = code, ["message"] = message, ["suggestion"] = suggestion }
@@ -174,19 +204,21 @@ public sealed class RevitBridge : IDisposable
 
     private void Disconnect()
     {
+        // A pipe the plugin already closed throws when the writer flushes on dispose.
+        try { _writer?.Dispose(); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
         _reader?.Dispose();
-        _writer?.Dispose();
-        _client?.Dispose();
+        _connection?.Dispose();
         _reader = null;
         _writer = null;
-        _client = null;
+        _connection = null;
     }
 
     public void Dispose() => Disconnect();
 }
 
 /// <summary>
-/// Manages a per-request TCP connection to the Revit plugin.
+/// Manages a per-request connection to the Revit plugin: the pipe of the chosen Revit when
+/// add-ins announce themselves in the instances folder, else TCP on the configured port.
 /// Serializes access (only one command at a time, like the TS mutex).
 /// </summary>
 public sealed class RevitConnectionManager
@@ -208,10 +240,44 @@ public sealed class RevitConnectionManager
 
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private readonly int _port;
+    private readonly string? _instancesFolder;
+    private int? _chosen;
+    private int? _announced;
 
-    public RevitConnectionManager(int port = 8090)
+    /// <summary>Front-first window owners; replaced in tests.</summary>
+    public Func<IReadOnlyList<int>> WindowOrder { get; set; } = RevitInstances.WindowOrder;
+
+    /// <summary>Whether a pid still runs Revit; replaced in tests.</summary>
+    public Func<int, bool>? IsAlive { get; set; }
+
+    /// <param name="instancesFolder">Where add-ins announce their pipes; null uses TCP only.</param>
+    public RevitConnectionManager(int port = 8090, string? instancesFolder = null)
     {
         _port = port;
+        _instancesFolder = instancesFolder;
+    }
+
+    private List<RevitInstance> Live() =>
+        _instancesFolder == null ? new() : RevitInstances.List(_instancesFolder, IsAlive);
+
+    /// <summary>document action=instances: the Revits running RevitFlux.</summary>
+    public JObject ListInstances()
+    {
+        var live = Live();
+        var current = RevitInstances.Pick(live, _chosen, WindowOrder());
+        return RevitInstances.Describe(live, current?.Pid);
+    }
+
+    /// <summary>document action=use: send the next calls to this Revit.</summary>
+    public JObject Use(int pid)
+    {
+        var live = Live();
+        if (live.All(i => i.Pid != pid))
+            return RevitBridge.Failure("UnknownInstance", $"No running Revit with RevitFlux has pid {pid}.",
+                "List them with document action=instances.");
+        _chosen = pid;
+        _announced = pid;
+        return RevitInstances.Describe(live, pid);
     }
 
     public async Task<JToken> ExecuteAsync(string method, JObject parameters, CancellationToken ct = default)
@@ -233,8 +299,39 @@ public sealed class RevitConnectionManager
         await _mutex.WaitAsync(ct);
         try
         {
-            using var bridge = new RevitBridge(port: _port, commandTimeoutSeconds: commandTimeoutSeconds);
-            return await bridge.SendCommandAsync(method, parameters, ct);
+            var live = Live();
+            if (live.Count == 0)
+            {
+                // No add-in announced a pipe (older add-in): TCP with the shared key file.
+                using var tcp = new RevitBridge(port: _port, commandTimeoutSeconds: commandTimeoutSeconds);
+                return await tcp.SendCommandAsync(method, parameters, ct);
+            }
+
+            var target = RevitInstances.Pick(live, _chosen, WindowOrder());
+            if (target == null)
+                return RevitBridge.Failure("SeveralRevits",
+                    $"{live.Count} Revits run RevitFlux and none was chosen. Nothing was run.",
+                    "Pick one with document action=use pid=<pid>; list: " + string.Join("; ",
+                        live.Select(i => $"{i.Pid} Revit {i.Version} '{i.Title}'")));
+            // Calls keep going to the same Revit until it closes or another is chosen.
+            _chosen = target.Pid;
+
+            JToken result;
+            using (var pipe = new RevitBridge(pipeName: target.Pipe, key: target.Key, commandTimeoutSeconds: commandTimeoutSeconds))
+                result = await pipe.SendCommandAsync(method, parameters, ct);
+            if (target.Port is int port && result["error"]?["code"]?.ToString() == RevitBridge.NotConnected)
+            {
+                using var tcp = new RevitBridge(port: port, key: target.Key, commandTimeoutSeconds: commandTimeoutSeconds);
+                result = await tcp.SendCommandAsync(method, parameters, ct);
+            }
+
+            // With several Revits, say once which one answered.
+            if (live.Count > 1 && _announced != target.Pid && result is JObject reply)
+            {
+                _announced = target.Pid;
+                reply["_revit"] = $"Revit {target.Version} pid {target.Pid} '{target.Title}' ({live.Count} running; document action=instances|use)";
+            }
+            return result;
         }
         finally
         {

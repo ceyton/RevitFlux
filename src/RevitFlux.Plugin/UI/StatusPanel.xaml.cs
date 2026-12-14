@@ -130,7 +130,7 @@ public partial class StatusPanel : Window
             : "Listening";
         StateDetail.Text = !_running ? "The assistant cannot reach Revit"
             : current != null && _collapsed ? Duration(current.Elapsed(now))
-            : $"Port {_port} · local only";
+            : _port > 0 ? $"Port {_port} · local only" : "Pipe · local only";
         SwitchButton.Content = _running ? "Turn off" : "Turn on";
         AutomationPropertiesHelper.SetName(SwitchButton, _running ? "Turn RevitFlux off" : "Turn RevitFlux on");
         Pulse(_running);

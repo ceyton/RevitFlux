@@ -10,7 +10,7 @@ var port = RevitConnectionManager.ResolvePort();
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
-builder.Services.AddSingleton(new RevitConnectionManager(port));
+builder.Services.AddSingleton(new RevitConnectionManager(port, RevitInstances.DefaultFolder));
 builder.Services
     .AddMcpServer(options =>
     {

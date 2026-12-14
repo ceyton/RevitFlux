@@ -9,15 +9,20 @@ namespace RevitFlux.Server.Tools;
 [McpServerToolType]
 public static class DocumentTools
 {
-    [McpServerTool(Name = "document"), Description("The open model and the user's screen. state: path, unsaved changes, workshared, active view, other open documents. save: save (asks the user; saveAsPath for a never-saved model; no sync). activate_view. select: set the selection. show: zoom the active view to elements and select them.")]
+    [McpServerTool(Name = "document"), Description("The open model and the user's screen. state: path, unsaved changes, workshared, active view, other open documents. save: save (asks the user; saveAsPath for a never-saved model; no sync). activate_view. select: set the selection. show: zoom the active view to elements and select them. instances: the Revits running RevitFlux; use: send calls to one (pid).")]
     public static async Task<string> Document(
         RevitConnectionManager revit,
-        [Description("state | save | activate_view | select | show")] string action = "state",
+        [Description("state | save | activate_view | select | show | instances | use")] string action = "state",
         [Description("activate_view: view id")] long? viewId = null,
         [Description("select/show: element ids")] long[]? elementIds = null,
         [Description("save: .rvt path for a model that was never saved")] string? saveAsPath = null,
+        [Description("use: Revit process id")] int? pid = null,
         CancellationToken ct = default)
     {
+        if (action == "instances") return revit.ListInstances().ToLean();
+        if (action == "use")
+            return (pid is int id ? revit.Use(id)
+                : RevitBridge.Failure("MissingArgument", "use needs pid.", "List them with document action=instances.")).ToLean();
         var p = new JObject { ["action"] = action };
         if (viewId != null) p["viewId"] = viewId;
         if (elementIds != null) p["elementIds"] = new JArray(elementIds);

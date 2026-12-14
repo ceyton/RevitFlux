@@ -38,29 +38,10 @@ public class RevitFluxApp : IExternalApplication
     public event Action? ServiceStateChanged;
 
     /// <summary>
-    /// Returns true only if the socket service flag is set AND a live TCP
-    /// connection to localhost:port succeeds. This catches cases where the
-    /// listener thread died unexpectedly while the flag remained true.
+    /// True while the service runs. A TCP probe is no longer a test: with several Revits only the
+    /// first holds the port (a probe would reach that one), the others serve on their pipe.
     /// </summary>
-    public bool IsServiceRunning
-    {
-        get
-        {
-            if (_socketService?.IsRunning != true) return false;
-            try
-            {
-                using var probe = new System.Net.Sockets.TcpClient();
-                probe.Connect("127.0.0.1", _port);
-                return true;
-            }
-            catch
-            {
-                // Listener is gone — sync internal flag so next call is fast
-                _socketService.Stop();
-                return false;
-            }
-        }
-    }
+    public bool IsServiceRunning => _socketService?.IsRunning == true;
 
     private static string? JournalPath(UIControlledApplication application)
     {
@@ -68,7 +49,8 @@ public class RevitFluxApp : IExternalApplication
         catch { return null; }
     }
 
-    public int Port => _port;
+    /// <summary>The TCP port in use, 0 while running on the pipe only (another Revit holds it).</summary>
+    public int Port => _socketService?.IsRunning == true ? _socketService.TcpPort ?? 0 : _port;
     public UIApplication? UiApplication => _uiApplication;
     public CortexRouter? Router => _router;
     public CortexSession? Session => _session;
@@ -126,7 +108,8 @@ public class RevitFluxApp : IExternalApplication
             _selectEvent = ExternalEvent.Create(_selectHandler);
 
             // Create socket service but do NOT start automatically
-            _socketService = new SocketService(_router, _port);
+            _socketService = new SocketService(_router, _port, instanceFolder: Core.Security.InstanceFile.DefaultFolder,
+                version: _revitVersion);
 
             // Listen for document events
             application.ControlledApplication.DocumentOpened += OnDocumentOpened;
@@ -225,10 +208,11 @@ public class RevitFluxApp : IExternalApplication
                     $"[RevitFlux] Session initialized with document: {activeDocument.Title}, locale: {locale}");
             }
 
+            if (activeDocument != null) _socketService.DocumentTitle = activeDocument.Title;
             _socketService.Start();
 
             UpdateConnectionButtonIcon();
-            _statusPanel?.SetService(true, _port);
+            _statusPanel?.SetService(true, Port);
             ServiceStateChanged?.Invoke();
         }
     }
@@ -242,7 +226,7 @@ public class RevitFluxApp : IExternalApplication
         // Approving without asking never outlives the connection it was given for.
         if (_session != null) _session.AutoMode = false;
         UpdateConnectionButtonIcon();
-        _statusPanel?.SetService(false, _port);
+        _statusPanel?.SetService(false, Port);
         ServiceStateChanged?.Invoke();
     }
 
@@ -260,7 +244,7 @@ public class RevitFluxApp : IExternalApplication
                 _statusPanel = new UI.StatusPanelHost(_router!.Activity, new StatusActions(this), owner,
                     UI.RevitSettingsHost.IsRevitDark);
             }
-            _statusPanel.SetService(_socketService?.IsRunning == true, _port);
+            _statusPanel.SetService(_socketService?.IsRunning == true, Port);
             _statusPanel.Show();
         }
         catch (Exception ex)
@@ -308,7 +292,7 @@ public class RevitFluxApp : IExternalApplication
         _connectButton.Image = IconFactory.CreateConnectionIcon(16, active);
         _connectButton.LargeImage = IconFactory.CreateConnectionIcon(32, active);
         _connectButton.ToolTip = active
-            ? $"RevitFlux running on port {_port} — click to stop"
+            ? (Port > 0 ? $"RevitFlux running on port {Port} — click to stop" : "RevitFlux running (pipe) — click to stop")
             : "Start RevitFlux server";
     }
 
@@ -366,6 +350,7 @@ public class RevitFluxApp : IExternalApplication
 
         var locale = LocaleDetector.Detect(doc);
         _router!.OnDocumentChanged(doc, locale);
+        if (_socketService != null) _socketService.DocumentTitle = doc.Title;
 
         // Re-store UIApplication after session reinitialize (needed by send_code_to_revit)
         if (_uiApplication != null)
@@ -391,7 +376,7 @@ public class RevitFluxApp : IExternalApplication
             {
                 _socketService.Stop();
                 UpdateConnectionButtonIcon();
-                _statusPanel?.SetService(false, _port);
+                _statusPanel?.SetService(false, Port);
                 ServiceStateChanged?.Invoke();
                 System.Diagnostics.Trace.WriteLine(
                     "[RevitFlux] Server stopped: document closing");
@@ -448,6 +433,7 @@ public class RevitFluxApp : IExternalApplication
         {
             var locale = LocaleDetector.Detect(doc);
             _router.OnDocumentChanged(doc, locale);
+            if (_socketService != null) _socketService.DocumentTitle = doc.Title;
             // Re-store UIApplication after session reinitialize (needed by send_code_to_revit)
             if (_uiApplication != null)
                 _session?.Store.Set("uiApplication", _uiApplication);
