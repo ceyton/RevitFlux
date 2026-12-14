@@ -17,6 +17,8 @@ public class ScriptGlobals
     /// warnings, rolls back on errors and keeps their text in failures.Errors.</summary>
     public Utilities.TransactionFailureHandling.FailureCapture failures { get; set; } = new Utilities.TransactionFailureHandling.FailureCapture();
     public ScriptFiles files { get; set; } = null!;
+    /// <summary>Inputs passed with the call (args), so a kept script can be reused with new values.</summary>
+    public Newtonsoft.Json.Linq.JObject args { get; set; } = new Newtonsoft.Json.Linq.JObject();
     /// <summary>The script opens its own Transaction or TransactionGroup.</summary>
     public bool opensOwnTransaction { get; set; }
 }

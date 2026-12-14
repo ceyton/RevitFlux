@@ -32,6 +32,10 @@ public class CortexSettings
     [JsonProperty("ScriptFolders")]
     public string[] ScriptFolders { get; set; } = new string[0];
 
+    /// <summary>Where the user last dragged the status panel: left, top in device pixels. Empty: bottom right.</summary>
+    [JsonProperty("StatusPanelPosition")]
+    public int[] StatusPanelPosition { get; set; } = new int[0];
+
     /// <summary>TCP port for plugin-to-server communication.</summary>
     [JsonProperty("Port")]
     public int Port { get; set; } = 8090;

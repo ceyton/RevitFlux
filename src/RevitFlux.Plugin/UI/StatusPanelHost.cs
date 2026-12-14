@@ -83,6 +83,12 @@ internal sealed class StatusPanelHost
         }
     }
 
+    /// <summary>Redraws the panel (Auto mode changed or approved something).</summary>
+    public void Refresh()
+    {
+        lock (_lock) _dispatcher?.BeginInvoke(new Action(() => _panel?.Refresh()));
+    }
+
     public void Shutdown()
     {
         lock (_lock)

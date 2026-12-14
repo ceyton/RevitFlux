@@ -197,6 +197,15 @@ public sealed class RevitConnectionManager
     /// </summary>
     public static readonly AsyncLocal<double?> RequestedWait = new();
 
+    /// <summary>
+    /// Set by batch_execute while it runs each wrapper: the call is recorded instead of sent,
+    /// and all of them go to Revit together.
+    /// </summary>
+    public static readonly AsyncLocal<List<JObject>?> Collect = new();
+
+    /// <summary>What a wrapper gets back while its call is being collected.</summary>
+    internal static JObject Collected => new() { ["success"] = true, ["batched"] = true };
+
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private readonly int _port;
 
@@ -214,6 +223,11 @@ public sealed class RevitConnectionManager
     /// </summary>
     public async Task<JToken> ExecuteAsync(string method, JObject parameters, int commandTimeoutSeconds, CancellationToken ct = default)
     {
+        if (Collect.Value is { } collected)
+        {
+            collected.Add(new JObject { ["method"] = method, ["params"] = parameters });
+            return Collected;
+        }
         if (RequestedWait.Value is double wait && parameters["waitSeconds"] == null)
             parameters["waitSeconds"] = wait;
         await _mutex.WaitAsync(ct);

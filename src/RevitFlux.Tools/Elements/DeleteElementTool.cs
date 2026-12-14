@@ -186,6 +186,8 @@ public class DeleteElementTool : ICortexTool
 
         var app = doc.Application;
         app.DocumentChanged += OnChanged;
+        // A probe is rolled back: the call report must not count it.
+        var pause = keep ? null : CallReport.Current?.Pause();
         try
         {
             using var group = new TransactionGroup(doc, "RevitFlux: Delete Elements");
@@ -206,6 +208,7 @@ public class DeleteElementTool : ICortexTool
         finally
         {
             app.DocumentChanged -= OnChanged;
+            pause?.Dispose();
         }
         return deleted.ToList();
     }

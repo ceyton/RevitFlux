@@ -65,6 +65,25 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- A whole recent-call row: click (or Enter) opens what the call did. -->
+        <Style x:Key="RowButton" TargetType="Button">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="FocusVisualStyle" Value="{DynamicResource FocusRing}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Margin="4,0">
+                            <ContentPresenter HorizontalAlignment="Stretch"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="SectionLabel" TargetType="TextBlock">
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -124,6 +143,27 @@
             </Grid>
         </Border>
 
+        <!-- Auto mode: changes are approved without asking until the user stops it. -->
+        <Border x:Name="AutoBanner" Visibility="Collapsed" Margin="12,0,12,12" Padding="12,10" CornerRadius="8"
+                Background="{DynamicResource WarningBackground}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" VerticalAlignment="Center"
+                           Margin="0,0,10,0" Foreground="{DynamicResource WarningText}"/>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="Allowing changes without asking" FontWeight="SemiBold" FontSize="13"
+                               Foreground="{DynamicResource WarningText}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="AutoDetail" FontSize="12" Foreground="{DynamicResource WarningText}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button x:Name="StopAutoButton" Grid.Column="2" Content="Stop" Padding="12,5" FontSize="13" Margin="8,0,0,0"
+                        VerticalAlignment="Center" Click="StopAuto_Click" AutomationProperties.Name="Stop allowing changes without asking"/>
+            </Grid>
+        </Border>
+
         <StackPanel x:Name="Details">
             <!-- What Revit is doing now. -->
             <TextBlock Text="NOW" Style="{StaticResource SectionLabel}" Margin="16,0,16,6"/>
@@ -169,7 +209,9 @@
                 <StackPanel>
                     <TextBlock x:Name="EmptyText" Text="No calls yet" FontSize="12" Margin="12,10"
                                Foreground="{DynamicResource TextSecondary}"/>
-                    <ItemsControl x:Name="RecentList" Focusable="False" Margin="0,4"/>
+                    <ScrollViewer x:Name="RecentScroll" MaxHeight="380" VerticalScrollBarVisibility="Auto" Focusable="False">
+                        <StackPanel x:Name="RecentList" Margin="0,4"/>
+                    </ScrollViewer>
                 </StackPanel>
             </Border>
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.ComponentModel;
 using System.Linq;
 using ModelContextProtocol.Server;
@@ -532,15 +533,20 @@ public static class ProjectTools
     [McpServerTool(Name = "send_code_to_revit"), Description("LAST RESORT: run C# in Revit, only when no dedicated tool fits (check find_tools; e.g. get_geometry, set_element_parameters, ai_element_filter) and the user has given explicit consent. Sandboxed; Revit asks the user to confirm unless they turned that off. Revit 2023/2024 compile C# 5 (no $\"\", ?., nameof, out var, pattern matching, reused local names); 2025+ current C#. BuiltInParameter names vary by Revit version. No family editing. Globals: document, uiDocument, app, failures (IFailuresPreprocessor, e.g. SketchEditScope.Commit(failures)), files (ReadAllText/WriteAllText/GetFiles... under Documents, Desktop, temp, model folder). Open transactions and edit scopes are closed for you. Errors give the script line. Scope collectors to a view or category: whole-model annotation scans can freeze Revit. Return only the data you need.")]
     public static async Task<string> SendCodeToRevit(
         RevitConnectionManager revit,
-        [Description("C# method body; end with return")] string code,
+        [Description("C# method body; end with return")] string? code = null,
         [Description("auto: a transaction is opened for you (group if the code opens its own, manual for edit scopes). manual: open your own. group: yours merge into one undo. readonly: everything rolled back")] string? transactionMode = "auto",
         [Description("Class members (helper methods, nested classes) the code can call")] string? members = null,
         [Description("Return a job id after this many seconds and keep running (get_job_result)")] int? waitSeconds = null,
-        [Description("Keep the script file for reuse")] bool? reusable = false,
+        [Description("Keep the script for reuse under scriptName (first comment line = what it does)")] bool? reusable = false,
         [Description("Script file name")] string? scriptName = null,
+        [Description("Run a kept script by name instead of code; 'list' lists them")] string? savedScript = null,
+        [Description("Inputs the script reads as the JObject global args")] JsonElement? args = null,
         CancellationToken ct = default)
     {
-        var p = new JObject { ["code"] = code };
+        var p = new JObject();
+        if (code != null) p["code"] = code;
+        if (savedScript != null) p["savedScript"] = savedScript;
+        if (args is { ValueKind: JsonValueKind.Object } a) p["args"] = JObject.Parse(a.GetRawText());
         if (transactionMode != null) p["transactionMode"] = transactionMode;
         if (members != null) p["members"] = members;
         if (waitSeconds != null) p["waitSeconds"] = waitSeconds;

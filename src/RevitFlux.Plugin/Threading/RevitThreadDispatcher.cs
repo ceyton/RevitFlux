@@ -28,12 +28,17 @@ public class RevitThreadDispatcher
         };
         _queue.CallEnding = (request, report) =>
         {
-            if (report.HasChanges && request.Session.Store.Get<object>("activeDocument") is Autodesk.Revit.DB.Document doc)
-                report.Verify(id => Caching.DocumentChangeWatcher.Exists(doc, id));
+            if (request.Session.Store.Get<object>("activeDocument") is not Autodesk.Revit.DB.Document doc) return;
+            report.Document = DocumentKey(doc);
+            if (report.HasChanges) report.Verify(id => Caching.DocumentChangeWatcher.Exists(doc, id));
         };
         _externalEvent = externalEvent;
         _journalPath = journalPath;
     }
+
+    /// <summary>Tells models apart for the status panel: path when saved, else title.</summary>
+    public static string DocumentKey(Autodesk.Revit.DB.Document doc) =>
+        string.IsNullOrEmpty(doc.PathName) ? doc.Title : doc.PathName;
 
     /// <param name="waitMs">When set and shorter than the timeout, stop waiting after this
     /// long and return a job id; the call still runs and get_job_result returns its result.</param>

@@ -31,6 +31,17 @@ public class ActivityLogTests
     }
 
     [Fact]
+    public void Declined_IsNotAFailure()
+    {
+        var log = new ActivityLog();
+        log.End(log.Begin("delete_element"), CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user"));
+        var s = log.Snapshot();
+        Assert.Equal(0, s.Errors);
+        Assert.Equal(ActivityState.Declined, s.Recent[0].State);
+        Assert.Equal("You declined: nothing changed", s.Recent[0].Summary);
+    }
+
+    [Fact]
     public void BackgroundJob_StaysActive_UntilItFinishes()
     {
         var log = new ActivityLog();

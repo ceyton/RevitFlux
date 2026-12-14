@@ -38,6 +38,8 @@ public sealed class ToolRequest
     internal bool Announced;
     // Not disposed explicitly: an abandoned request may still be signalled later.
     internal readonly ManualResetEvent Done = new ManualResetEvent(false);
+    /// <summary>The status panel's row for this call, if any.</summary>
+    internal ActivityItem? Activity;
 
     public bool Wait(int milliseconds) => Done.WaitOne(milliseconds);
 }
@@ -76,7 +78,10 @@ public sealed class ToolRequestQueue
 
     public ToolRequest Enqueue(ICortexTool tool, JObject input, CortexSession session)
     {
-        var request = new ToolRequest(tool, input, session, "j" + System.Threading.Interlocked.Increment(ref _counter));
+        var request = new ToolRequest(tool, input, session, "j" + System.Threading.Interlocked.Increment(ref _counter))
+        {
+            Activity = ActivityLog.Ambient
+        };
         lock (_lock) _queue.Enqueue(request);
         return request;
     }
@@ -227,6 +232,7 @@ public sealed class ToolRequestQueue
         var previous = request.Session.IsExecutionAbandoned;
         request.Session.IsExecutionAbandoned = () => GetState(request) == ToolRequestState.Abandoned;
         var report = CallReport.Begin();
+        report.Tool = request.Tool.Name;
         try { CallStarting?.Invoke(request, report); } catch { /* extra; never block the call */ }
         try
         {
@@ -241,6 +247,11 @@ public sealed class ToolRequestQueue
             request.Session.IsExecutionAbandoned = previous;
         }
         try { CallEnding?.Invoke(request, report); } catch { /* extra; never lose the result */ }
+        if (request.Activity != null)
+        {
+            var detail = report.ToDetail();
+            if (!detail.IsEmpty) request.Activity.Detail = detail;
+        }
         result = Attach(result, CallReport.End());
 
         bool abandoned, detached;

@@ -101,6 +101,24 @@ public class CortexRouter
         }
     }
 
+    /// <summary>
+    /// Why a call cannot go in a batch_execute, or null. Same gates as a direct call, and no
+    /// nested batches, scripts (they must be called directly), job lookups or saves.
+    /// </summary>
+    internal string? BatchProblem(string toolName, JObject input, out ICortexTool? tool)
+    {
+        tool = null;
+        if (toolName is "batch_execute" or "send_code_to_revit" or "get_job_result")
+            return "cannot run inside a batch";
+        if (toolName == "document" && string.Equals(input["action"]?.Value<string>(), "save", StringComparison.OrdinalIgnoreCase))
+            return "save cannot run inside a batch";
+        if (!_tools.TryGetValue(toolName, out tool)) return "unknown tool";
+        if (_disabledTools.Contains(toolName)) return "tool is disabled in Settings";
+        if (tool.IsDynamic && !_session.Capabilities.IsToolEnabled(toolName)) return "not available for this document";
+        if (_readOnlyMode && !IsToolReadOnly(toolName)) return "blocked in read-only mode";
+        return null;
+    }
+
     public void RegisterTool(ICortexTool tool)
     {
         RegisterTool(tool, tool.GetType());
@@ -158,6 +176,7 @@ public class CortexRouter
 
         var item = Activity.Begin(toolName);
         CortexResult<object>? result = null;
+        ActivityLog.Ambient = item;
         try
         {
             result = RouteCall(toolName, input);
@@ -165,6 +184,7 @@ public class CortexRouter
         }
         finally
         {
+            ActivityLog.Ambient = null;
             Activity.End(item, result ?? CortexResult<object>.Fail(CortexErrorCode.Unknown, "The call threw an exception"));
         }
     }

@@ -7,7 +7,8 @@ using RevitFlux.Core.Results;
 
 namespace RevitFlux.Core.Session;
 
-public enum ActivityState { Running, Background, Done, Warning, Failed }
+/// <summary>Declined: the user cancelled a confirmation. Not a failure, not counted as one.</summary>
+public enum ActivityState { Running, Background, Done, Warning, Failed, Declined }
 
 /// <summary>One tool call as the status panel shows it.</summary>
 public sealed class ActivityItem
@@ -29,6 +30,10 @@ public sealed class ActivityItem
     public string? Summary { get; internal set; }
     /// <summary>Set while the call runs on as a background job (waitSeconds).</summary>
     public string? JobId { get; internal set; }
+    /// <summary>The whole error message of a failed call.</summary>
+    public string? Error { get; internal set; }
+    /// <summary>Changes, warnings, dialogs and approvals, set on the Revit thread when the tool ends.</summary>
+    public ActivityDetail? Detail { get; internal set; }
 
     public TimeSpan Elapsed(DateTime nowUtc) => (FinishedUtc ?? nowUtc) - StartedUtc;
 
@@ -51,7 +56,10 @@ public sealed class ActivitySnapshot
 /// </summary>
 public sealed class ActivityLog
 {
-    public const int RecentCount = 8;
+    public const int RecentCount = 20;
+
+    /// <summary>The call the current socket thread is routing; the queue copies it onto the request.</summary>
+    [ThreadStatic] public static ActivityItem? Ambient;
 
     private readonly object _lock = new object();
     private readonly List<ActivityItem> _active = new List<ActivityItem>();
@@ -134,10 +142,17 @@ public sealed class ActivityLog
             item.Summary = Describe(data, warnings);
             _warnings += warnings;
         }
+        else if (result.Error?.Code == CortexErrorCode.Cancelled)
+        {
+            item.State = ActivityState.Declined;
+            item.Summary = "You declined: nothing changed";
+        }
         else
         {
             item.State = ActivityState.Failed;
             item.Summary = FirstLine(result.Error?.Message);
+            var message = result.Error?.Message;
+            item.Error = message == null ? null : message.Length <= 2000 ? message : message.Substring(0, 2000) + "…";
             _errors++;
         }
         _recent.AddFirst(item);
@@ -187,4 +202,57 @@ public sealed class ActivityLog
         var text = tool.Replace('_', ' ');
         return CultureInfo.InvariantCulture.TextInfo.ToUpper(text[0]) + text.Substring(1);
     }
+}
+
+/// <summary>A Revit warning raised by a call.</summary>
+public sealed class ActivityWarning
+{
+    public ActivityWarning(string text, int count, IReadOnlyList<long> ids)
+    {
+        Text = text;
+        Count = count;
+        Ids = ids;
+    }
+
+    public string Text { get; }
+    public int Count { get; }
+    public IReadOnlyList<long> Ids { get; }
+}
+
+/// <summary>What one call did, for the status panel. Never sent to the assistant.</summary>
+public sealed class ActivityDetail
+{
+    public const int MaxIds = 1000;
+
+    public ActivityDetail(string? document,
+        IReadOnlyList<long> added, int addedCount,
+        IReadOnlyList<long> modified, int modifiedCount,
+        IReadOnlyList<long> deleted, int deletedCount,
+        IReadOnlyList<ActivityWarning> warnings, IReadOnlyList<string> dialogs, IReadOnlyList<string> approvals)
+    {
+        Document = document;
+        Added = added; AddedCount = addedCount;
+        Modified = modified; ModifiedCount = modifiedCount;
+        Deleted = deleted; DeletedCount = deletedCount;
+        Warnings = warnings;
+        Dialogs = dialogs;
+        Approvals = approvals;
+    }
+
+    public string? Document { get; }
+    public IReadOnlyList<long> Added { get; }
+    public int AddedCount { get; }
+    public IReadOnlyList<long> Modified { get; }
+    public int ModifiedCount { get; }
+    public IReadOnlyList<long> Deleted { get; }
+    public int DeletedCount { get; }
+    public IReadOnlyList<ActivityWarning> Warnings { get; }
+    public IReadOnlyList<string> Dialogs { get; }
+    public IReadOnlyList<string> Approvals { get; }
+
+    /// <summary>Elements that still exist after the call: added, then modified.</summary>
+    public IReadOnlyList<long> Selectable => Added.Concat(Modified).ToList();
+
+    public bool IsEmpty => AddedCount + ModifiedCount + DeletedCount == 0 && Warnings.Count == 0
+                           && Dialogs.Count == 0 && Approvals.Count == 0;
 }

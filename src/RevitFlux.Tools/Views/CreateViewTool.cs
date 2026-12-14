@@ -60,6 +60,28 @@ public class CreateViewTool : ICortexTool
                         .FirstOrDefault(v => v.ViewFamily == ViewFamily.ThreeDimensional);
                     if (vft3d != null) createdView = View3D.CreateIsometric(doc, vft3d.Id);
                     break;
+                case "camera":
+                case "perspective":
+                {
+                    // eye and target in mm; up is world Z made perpendicular to the view direction.
+                    var eye = Utilities.Spec.Point(input["eye"]);
+                    var target = Utilities.Spec.Point(input["target"]);
+                    if (eye == null || target == null || eye.DistanceTo(target) < 1e-3)
+                    {
+                        tx.RollBack();
+                        return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "camera needs eye and target [x, y, z] mm, apart");
+                    }
+                    var vftCam = new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+                        .FirstOrDefault(v => v.ViewFamily == ViewFamily.ThreeDimensional);
+                    if (vftCam == null) break;
+                    var camera = View3D.CreatePerspective(doc, vftCam.Id);
+                    var forward = (target - eye).Normalize();
+                    var side = forward.CrossProduct(XYZ.BasisZ);
+                    var up = side.GetLength() < 1e-6 ? XYZ.BasisY : side.CrossProduct(forward).Normalize();
+                    camera.SetOrientation(new ViewOrientation3D(eye, up, forward));
+                    createdView = camera;
+                    break;
+                }
                 case "section":
                     createdView = CreateSectionView(doc, input);
                     break;
@@ -84,7 +106,9 @@ public class CreateViewTool : ICortexTool
             if (!string.IsNullOrEmpty(name))
                 try { createdView.Name = name; } catch { /* duplicate name */ }
 
-            createdView.Scale = scale;
+            // Perspective views have no scale.
+            var perspective = createdView is View3D v3 && v3.IsPerspective;
+            if (!perspective) createdView.Scale = scale;
 
             // Detail level
             var detailLevel = input["detailLevel"]?.Value<string>();
@@ -114,7 +138,7 @@ public class CreateViewTool : ICortexTool
                 viewId = ToolHelpers.GetElementIdValue(createdView.Id),
                 viewName = createdView.Name,
                 viewType = createdView.ViewType.ToString(),
-                scale = createdView.Scale
+                scale = perspective ? (int?)null : createdView.Scale
             });
         }
         catch (Exception ex)

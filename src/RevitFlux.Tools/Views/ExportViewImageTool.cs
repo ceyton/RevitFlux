@@ -78,6 +78,8 @@ public class ExportViewImageTool : ICortexTool, ICommandTimeoutTool
                 doc.ExportImage(options);
             else
             {
+                // The temporary crop is rolled back: the call report must not count it.
+                using var pause = CallReport.Current?.Pause();
                 using var group = new TransactionGroup(doc, "RevitFlux: Export View Region");
                 group.Start();
                 try

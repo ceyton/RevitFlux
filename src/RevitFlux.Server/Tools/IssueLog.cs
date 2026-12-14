@@ -19,6 +19,7 @@ public static class IssueLog
     private static readonly object Gate = new();
     // Any error field with a value, including per-element errors inside a successful reply.
     // Lists of three or more rows become tables, where "error" is a column name.
+    private static readonly Regex Declined = new(@"""code"":""Cancelled""", RegexOptions.Compiled);
     private static readonly Regex ErrorField = new(@"""errors?"":(?!null|""""|\[\]|\{\}|0[,}]|false)|""errors?""[,\]]|""success"":false", RegexOptions.Compiled);
 
     private static string Folder => Path.Combine(
@@ -68,6 +69,8 @@ public static class IssueLog
 
     public static string? Classify(string tool, bool isError, string text)
     {
+        // The user declined a confirmation: their choice, not a problem to fix.
+        if (Declined.IsMatch(text)) return null;
         if (isError || ErrorField.IsMatch(text)) return "error";
         // Every script shows a job that may deserve a dedicated tool.
         return tool == "send_code_to_revit" ? "script" : null;

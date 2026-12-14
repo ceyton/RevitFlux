@@ -88,6 +88,13 @@
                     <StackPanel Margin="24,20,24,16">
                         <TextBlock Text="Safety" Style="{DynamicResource Title}"/>
                         <Border Style="{DynamicResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="Asking before changes" Style="{DynamicResource Body}"/>
+                                <TextBlock TextWrapping="Wrap" Style="{DynamicResource Caption}"
+                                           Text="Deleting, purging and other changes that remove work ask you first. 'Allow all changes until I stop' stops asking; the status panel then shows it with a Stop button. It ends when RevitFlux turns off or the model changes. Saving over files always asks."/>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{DynamicResource Card}">
                             <DockPanel>
                                 <CheckBox x:Name="ReadOnlySwitch" DockPanel.Dock="Right" Margin="16,0,0,0" Style="{DynamicResource Switch}"
                                           AutomationProperties.Name="Read-only mode" Click="ReadOnly_Click"/>

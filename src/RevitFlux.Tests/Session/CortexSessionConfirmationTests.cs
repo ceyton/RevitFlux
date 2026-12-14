@@ -16,13 +16,6 @@ public class CortexSessionConfirmationTests
         return new CortexSession(new SessionStore());
     }
 
-    private static string ReadAutoModeWindowSource()
-    {
-        var path = Path.GetFullPath(Path.Combine("..", "..", "..", "..",
-            "RevitFlux.Plugin", "UI", "AutoModeWindow.xaml.cs"));
-        return File.ReadAllText(path);
-    }
-
     [Fact]
     public void RequestConfirmation_WhenAutoModeOn_AutoApprovesWithoutInvokingCallback()
     {
@@ -83,16 +76,6 @@ public class CortexSessionConfirmationTests
         session.RequestConfirmation("delete", 5);
 
         Assert.False(activityFired);
-    }
-
-    [Fact]
-    public void AutoModeWindow_HasNoInactivityTimer()
-    {
-        var source = ReadAutoModeWindowSource();
-
-        Assert.DoesNotContain("DispatcherTimer", source);
-        Assert.DoesNotContain("InactivitySeconds", source);
-        Assert.DoesNotContain("OnInactivityElapsed", source);
     }
 
     [Fact]

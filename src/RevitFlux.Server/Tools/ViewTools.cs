@@ -12,7 +12,7 @@ public static class ViewTools
     [McpServerTool(Name = "create_view"), Description("Create a new view in Revit: floor plan, ceiling plan, section, elevation, drafting, or 3D view.")]
     public static async Task<string> CreateView(
         RevitConnectionManager revit,
-        [Description("Type of view to create: FloorPlan, CeilingPlan, Section, Elevation, Drafting, ThreeD")] string viewType,
+        [Description("Type of view to create: FloorPlan, CeilingPlan, Section, Elevation, Drafting, ThreeD, Camera (perspective, needs eye and target)")] string viewType,
         [Description("Level name (e.g. 'L1 - Block 43') — preferred for floor/ceiling plans")] string? levelName = null,
         [Description("Level element ID (alternative to levelName)")] long? levelId = null,
         [Description("Name for the new view")] string? name = null,
@@ -27,9 +27,13 @@ public static class ViewTools
         [Description("Activate the crop box. Default: unchanged")] bool? cropActive = null,
         [Description("Crop rectangle min corner as JSON {\"x\":mm,\"y\":mm} (in the view plane). Requires cropMax")] string? cropMin = null,
         [Description("Crop rectangle max corner as JSON {\"x\":mm,\"y\":mm}. Requires cropMin")] string? cropMax = null,
+        [Description("Camera: eye point [x, y, z] mm")] double[]? eye = null,
+        [Description("Camera: point looked at [x, y, z] mm")] double[]? target = null,
         CancellationToken ct = default)
     {
         var p = new JObject { ["viewType"] = viewType };
+        if (eye != null) p["eye"] = new JArray(eye.Cast<object>().ToArray());
+        if (target != null) p["target"] = new JArray(target.Cast<object>().ToArray());
         if (levelName != null) p["levelName"] = levelName;
         if (levelId != null) p["levelId"] = levelId;
         if (name != null) p["name"] = name;

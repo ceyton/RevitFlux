@@ -14,6 +14,9 @@ namespace RevitFlux.Core.Session;
 public class CortexSession
 {
     public ISessionStore Store { get; }
+
+    /// <summary>Answers declared ahead for Revit dialogs during calls (dialog_answers).</summary>
+    public DialogAnswers Dialogs { get; } = new DialogAnswers();
     public DocumentCapabilities Capabilities { get; private set; }
     public string DetectedLocale { get; private set; }
 
@@ -89,25 +92,45 @@ public class CortexSession
     private DateTime _approveAllTimestamp;
 
     /// <summary>
-    /// When true, all subsequent confirmations are auto-approved. Set by "Auto"
-    /// in the confirmation dialog. Cleared by the user (Stop Auto / closing the
-    /// Auto mode window), or on document close (Reinitialize). Unlike ApproveAll
-    /// (a fixed 120 s wall-clock window), AutoMode has no timeout and continues
-    /// until an explicit stop path.
+    /// When true, confirmations are approved without asking ("Allow all changes until I stop").
+    /// No timeout: it ends when the user clicks Stop in the status panel, the service turns
+    /// off, or the document changes (Reinitialize). Critical confirmations still ask.
     /// </summary>
     public bool AutoMode
     {
         get { lock (_approveAllLock) { return _autoMode; } }
-        set { lock (_approveAllLock) { _autoMode = value; } }
+        set
+        {
+            lock (_approveAllLock)
+            {
+                if (_autoMode == value) return;
+                _autoMode = value;
+                if (value)
+                {
+                    _autoApproved = 0;
+                    AutoModeSinceUtc = DateTime.UtcNow;
+                }
+            }
+            try { AutoModeChanged?.Invoke(value); } catch { /* UI only */ }
+        }
     }
     private bool _autoMode;
+    private int _autoApproved;
 
-    /// <summary>
-    /// Raised every time a destructive operation is auto-approved because
-    /// AutoMode is on. Core stays Revit-agnostic: UI layers can use this for
-    /// status updates without changing the lifetime of Auto mode.
-    /// </summary>
+    /// <summary>Changes approved without asking since Auto mode last turned on.</summary>
+    public int AutoApproved { get { lock (_approveAllLock) return _autoApproved; } }
+
+    public DateTime AutoModeSinceUtc { get; private set; }
+
+    /// <summary>Raised when Auto mode turns on or off, on the thread that changed it.</summary>
+    public event Action<bool>? AutoModeChanged;
+
+    /// <summary>Raised after each approval without asking, for the status panel.</summary>
     public event Action? AutoModeActivity;
+
+    /// <summary>True while batch_execute runs its calls: the dialog then offers
+    /// "Allow the rest of this batch".</summary>
+    public bool InBatch { get; set; }
 
     public CortexSession(ISessionStore store)
         : this(store, new ToolResultCache())
@@ -155,37 +178,40 @@ public class CortexSession
     {
         if (elementCount <= 0) return true;
         if (IsExecutionAbandoned?.Invoke() == true) return false;
+        var what = $"{action} ({elementCount})";
         if (!critical && AutoMode)
         {
-            // Auto-approved by Auto mode. Signal activity so the UI keeps the
-            // Auto mode window alive through this burst of operations.
-            AutoModeActivity?.Invoke();
+            lock (_approveAllLock) _autoApproved++;
+            CallReport.Current?.NoteApproval($"Approved automatically: {what}");
+            try { AutoModeActivity?.Invoke(); } catch { /* UI only */ }
             return true;
         }
-        if (!critical && ApproveAll) return true;
+        if (!critical && ApproveAll)
+        {
+            CallReport.Current?.NoteApproval($"Approved with the rest of the batch: {what}");
+            return true;
+        }
         if (critical)
         {
             if (CriticalConfirmAction == null) return false;
             var criticalResult = CriticalConfirmAction.Invoke(action, elementCount, description);
-            return criticalResult == true && IsExecutionAbandoned?.Invoke() != true;
+            var allowed = criticalResult == true && IsExecutionAbandoned?.Invoke() != true;
+            CallReport.Current?.NoteApproval($"{(allowed ? "You allowed" : "You declined")}: {what}");
+            return allowed;
         }
 
+        // The dialog may also turn AutoMode on ("Allow all changes until I stop"): that
+        // returns true here and the session state carries the rest.
         var result = ConfirmAction?.Invoke(action, elementCount, description);
         if (IsExecutionAbandoned?.Invoke() == true) return false;
         if (result == null)
         {
-            // null = "Yes to All" was clicked. Critical confirmations may
-            // proceed for this explicit click, but must not arm future approval.
-            if (!critical) ApproveAll = true;
+            // null = "Allow the rest of this batch".
+            ApproveAll = true;
+            CallReport.Current?.NoteApproval($"You allowed the rest of the batch: {what}");
             return true;
         }
-        if (result == false) return false;
-
-        // Check for Auto sentinel: ConfirmAction returns false with a special
-        // convention would be complex — instead ConfirmationHelper sets AutoMode
-        // directly on the session. Check again after the dialog.
-        if (!critical && AutoMode) return true;
-
+        CallReport.Current?.NoteApproval($"{(result.Value ? "You allowed" : "You declined")}: {what}");
         return result.Value;
     }
 

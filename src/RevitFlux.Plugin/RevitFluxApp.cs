@@ -23,7 +23,8 @@ public class RevitFluxApp : IExternalApplication
     private int _port = 8090;
     private Autodesk.Revit.UI.PushButton? _connectButton;
     private ExternalEvent? _toggleEvent;
-    private UI.AutoModeWindow? _autoModeWindow;
+    private ExternalEvent? _selectEvent;
+    private readonly UI.SelectElementsHandler _selectHandler = new UI.SelectElementsHandler();
     private UI.StatusPanelHost? _statusPanel;
     private System.Windows.Threading.Dispatcher? _revitDispatcher;
     private string _revitVersion = "";
@@ -95,10 +96,10 @@ public class RevitFluxApp : IExternalApplication
             var store = new SessionStore();
             _session = new CortexSession(store);
             _session.ConfirmAction = (action, count, desc) =>
-                ConfirmationHelper.ConfirmWithSession(action, count, desc, _session);
+                ConfirmationHelper.Confirm(action, count, desc, _session);
             _session.CriticalConfirmAction = ConfirmationHelper.ConfirmCritical;
-            _session.AutoModeActivity += OnAutoModeActivity;
-            ConfirmationHelper.AutoModeChanged += OnAutoModeChanged;
+            _session.AutoModeChanged += OnAutoModeChanged;
+            _session.AutoModeActivity += () => _statusPanel?.Refresh();
             var analyzer = new DocumentAnalyzer();
 
             _router = new CortexRouter(_session, analyzer);
@@ -108,6 +109,7 @@ public class RevitFluxApp : IExternalApplication
             {
                 _router.RegisterToolsFromAssembly(toolsAssembly);
             }
+            _router.RegisterTool(new BatchExecuteTool(_router));
 
             // Create thread dispatcher for Revit main thread execution
             var executionHandler = new ToolExecutionHandler();
@@ -121,6 +123,7 @@ public class RevitFluxApp : IExternalApplication
             LoadPort();
 
             _toggleEvent = ExternalEvent.Create(new UI.ToggleServiceHandler());
+            _selectEvent = ExternalEvent.Create(_selectHandler);
 
             // Create socket service but do NOT start automatically
             _socketService = new SocketService(_router, _port);
@@ -128,6 +131,7 @@ public class RevitFluxApp : IExternalApplication
             // Listen for document events
             application.ControlledApplication.DocumentOpened += OnDocumentOpened;
             application.ControlledApplication.DocumentClosing += OnDocumentClosing;
+            application.DialogBoxShowing += OnDialogBoxShowing;
 
             // Subscribe the tool-result cache to model-change events. The watcher
             // bumps DocumentVersion and drops Document/Transaction entries so
@@ -150,15 +154,44 @@ public class RevitFluxApp : IExternalApplication
         }
     }
 
+    /// <summary>
+    /// A Revit dialog during a RevitFlux call: answered when the model declared an answer
+    /// (dialog_answers), otherwise left to the user. Either way the call's reply lists it.
+    /// Dialogs outside RevitFlux calls are never touched.
+    /// </summary>
+    private void OnDialogBoxShowing(object? sender, Autodesk.Revit.UI.Events.DialogBoxShowingEventArgs e)
+    {
+        try
+        {
+            var report = CallReport.Current;
+            if (report == null || _session == null || ConfirmationHelper.ShowingOwnDialog) return;
+            var text = e switch
+            {
+                Autodesk.Revit.UI.Events.TaskDialogShowingEventArgs t => t.Message,
+                Autodesk.Revit.UI.Events.MessageBoxShowingEventArgs m => m.Message,
+                _ => null
+            };
+            if (_session.Dialogs.TryAnswer(e.DialogId, text, System.DateTime.UtcNow, out var code, out var answer))
+                report.AddDialog(e.DialogId, text, e.OverrideResult(code) ? answer : answer + " (refused by Revit)");
+            else
+                report.AddDialog(e.DialogId, text, null);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[RevitFlux] Dialog hook failed: {ex.Message}");
+        }
+    }
+
     public Result OnShutdown(UIControlledApplication application)
     {
         try
         {
-            ConfirmationHelper.AutoModeChanged -= OnAutoModeChanged;
+            if (_session != null) _session.AutoModeChanged -= OnAutoModeChanged;
             _socketService?.Stop();
             _statusPanel?.Shutdown();
             application.ControlledApplication.DocumentOpened -= OnDocumentOpened;
             application.ControlledApplication.DocumentClosing -= OnDocumentClosing;
+            application.DialogBoxShowing -= OnDialogBoxShowing;
             application.Idling -= OnIdling;
             if (_uiApplication != null)
                 _uiApplication.ViewActivated -= OnViewActivated;
@@ -206,6 +239,8 @@ public class RevitFluxApp : IExternalApplication
     public void StopService()
     {
         _socketService?.Stop();
+        // Approving without asking never outlives the connection it was given for.
+        if (_session != null) _session.AutoMode = false;
         UpdateConnectionButtonIcon();
         _statusPanel?.SetService(false, _port);
         ServiceStateChanged?.Invoke();
@@ -243,6 +278,22 @@ public class RevitFluxApp : IExternalApplication
         // ExternalEvent.Raise is safe from any thread.
         public void ToggleService() => _app.RequestToggle();
 
+        public UI.AutoApproveState AutoApprove => _app._session is { AutoMode: true } s
+            ? new UI.AutoApproveState(true, s.AutoApproved, s.AutoModeSinceUtc)
+            : default;
+
+        public void StopAutoApprove()
+        {
+            if (_app._session != null) _app._session.AutoMode = false;
+        }
+
+        public void SelectElements(System.Collections.Generic.IReadOnlyList<long> ids, bool zoom, string? document, Action<string> done)
+        {
+            _app._selectHandler.Set(ids, zoom, document, done);
+            if (_app._selectEvent?.Raise() is not ExternalEventRequest.Accepted and not ExternalEventRequest.Pending)
+                done("Revit is busy. Try again in a moment.");
+        }
+
         public void OpenSettings() => _app._revitDispatcher?.BeginInvoke(new Action(() =>
         {
             var owner = _app._uiApplication?.MainWindowHandle ?? System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
@@ -262,68 +313,13 @@ public class RevitFluxApp : IExternalApplication
     }
 
     /// <summary>
-    /// Called when Auto mode is activated or deactivated. Shows a non-modal
-    /// floating window while Auto is active and closes it when Auto stops.
-    /// Marshals to the UI thread since the activating "Auto" click and the
-    /// deactivation paths can originate off the UI thread.
+    /// Auto mode turned on or off (any thread). The status panel shows it with a Stop button;
+    /// it is shown when Auto mode turns on, even if the user had hidden it.
     /// </summary>
     private void OnAutoModeChanged(bool active)
     {
-        var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher != null && !dispatcher.CheckAccess())
-        {
-            dispatcher.BeginInvoke((System.Action)(() => OnAutoModeChanged(active)));
-            return;
-        }
-
-        if (active)
-        {
-            if (_autoModeWindow != null) return; // already showing
-            try
-            {
-                var revitHandle = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
-                _autoModeWindow = new UI.AutoModeWindow(revitHandle);
-                _autoModeWindow.StopRequested += OnAutoModeWindowStopRequested;
-                _autoModeWindow.Closed += (_, _) => _autoModeWindow = null;
-                _autoModeWindow.Show();
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Trace.WriteLine(
-                    $"[RevitFlux] Could not show Auto mode window: {ex.Message}");
-                _autoModeWindow = null;
-            }
-        }
-        else
-        {
-            // Auto turned off from somewhere other than the window (e.g. document
-            // close). Close without re-triggering the stop callback.
-            _autoModeWindow?.CloseFromHost();
-            _autoModeWindow = null;
-        }
-    }
-
-    /// <summary>
-    /// Forwards an Auto-mode auto-approval to the floating window. Marshals to
-    /// the UI thread because the signal originates on the tool-execution thread.
-    /// </summary>
-    private void OnAutoModeActivity()
-    {
-        var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher == null) return;
-        dispatcher.BeginInvoke((System.Action)(() => _autoModeWindow?.RegisterActivity()));
-    }
-
-    /// <summary>
-    /// The floating window asked to stop Auto mode (button or X). Turn Auto off
-    /// on the session; the resulting AutoModeChanged(false) is a no-op for the
-    /// window since it is already closing.
-    /// </summary>
-    private void OnAutoModeWindowStopRequested()
-    {
-        if (_session != null)
-            _session.AutoMode = false;
-        ConfirmationHelper.NotifyAutoModeChanged(false);
+        _statusPanel?.Refresh();
+        if (active) _revitDispatcher?.BeginInvoke(new Action(ShowStatusPanel));
     }
 
     private void CreateRibbonPanel(UIControlledApplication application)
@@ -359,9 +355,6 @@ public class RevitFluxApp : IExternalApplication
         settingsBtn.Image = IconFactory.CreateSettingsIcon(16);
         settingsBtn.LargeImage = IconFactory.CreateSettingsIcon(32);
         panel.AddItem(settingsBtn);
-
-        // Note: Auto mode is stopped via a floating AutoModeWindow shown while
-        // active (see OnAutoModeChanged), not a ribbon button.
     }
 
     private void OnDocumentOpened(object? sender, DocumentOpenedEventArgs args)
@@ -398,16 +391,15 @@ public class RevitFluxApp : IExternalApplication
             {
                 _socketService.Stop();
                 UpdateConnectionButtonIcon();
+                _statusPanel?.SetService(false, _port);
                 ServiceStateChanged?.Invoke();
                 System.Diagnostics.Trace.WriteLine(
                     "[RevitFlux] Server stopped: document closing");
             }
 
-            // Clear session state (store, capabilities, locale). Reinitialize
-            // sets AutoMode=false on the session; notify the UI so the floating
-            // Auto mode window closes with the document.
+            // Clear session state (store, capabilities, locale). Reinitialize also turns
+            // AutoMode off; the status panel follows through AutoModeChanged.
             _session?.Reinitialize(new Core.Discovery.DocumentCapabilities(), "en");
-            ConfirmationHelper.NotifyAutoModeChanged(false);
 
             System.Diagnostics.Trace.WriteLine(
                 "[RevitFlux] Session reset: document closing");

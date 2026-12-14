@@ -40,6 +40,7 @@ public sealed class CallReport
     /// deleted disappears, added then modified stays added.</summary>
     public void AddChanges(IEnumerable<long> added, IEnumerable<long> modified, IEnumerable<long> deleted)
     {
+        if (_paused > 0) return;
         foreach (var id in added)
         {
             if (!_deleted.Remove(id)) _added.Add(id);
@@ -59,6 +60,7 @@ public sealed class CallReport
     /// adds back was deleted, what it deletes was added, what it touches is restored.</summary>
     public void UndoChanges(IEnumerable<long> added, IEnumerable<long> modified, IEnumerable<long> deleted)
     {
+        if (_paused > 0) return;
         foreach (var id in added)
         {
             if (!_deleted.Remove(id)) _added.Add(id);
@@ -67,6 +69,28 @@ public sealed class CallReport
         foreach (var id in deleted)
         {
             if (!_added.Remove(id)) _deleted.Add(id);
+        }
+    }
+
+    private int _paused;
+
+    /// <summary>Ignores changes and warnings until disposed: for a trial run a tool commits and
+    /// then rolls back (a delete probe, a temporary crop). Its rollback cannot be matched
+    /// reliably, and a modification it undid would otherwise still count.</summary>
+    public IDisposable Pause()
+    {
+        _paused++;
+        return new PauseScope(this);
+    }
+
+    private sealed class PauseScope : IDisposable
+    {
+        private CallReport? _report;
+        public PauseScope(CallReport report) => _report = report;
+        public void Dispose()
+        {
+            if (_report != null) _report._paused--;
+            _report = null;
         }
     }
 
@@ -107,6 +131,7 @@ public sealed class CallReport
     /// had it already (same definition, its elements a subset), or this call reported it before.</summary>
     public bool AddWarning(string definition, string text, IReadOnlyCollection<long> elementIds)
     {
+        if (_paused > 0) return false;
         if (_baseline != null && _baseline.TryGetValue(definition, out var existing)
             && existing.Any(set => elementIds.All(set.Contains)))
             return false;
@@ -135,6 +160,12 @@ public sealed class CallReport
             if (omitted > 0) target["revitWarningsOmitted"] = omitted;
         }
 
+        if (_dialogs.Count > 0)
+        {
+            target["dialogs"] = new JArray(_dialogs);
+            if (_dialogCount > _dialogs.Count) target["dialogsOmitted"] = _dialogCount - _dialogs.Count;
+        }
+
         if (_added.Count + _modified.Count + _deleted.Count == 0) return;
         var changes = new JObject();
         if (_added.Count > 0)
@@ -151,7 +182,48 @@ public sealed class CallReport
         target["modelChanges"] = changes;
     }
 
-    public bool IsEmpty => _warnings.Count == 0 && _added.Count + _modified.Count + _deleted.Count == 0;
+    public bool IsEmpty => _warnings.Count == 0 && _dialogs.Count == 0 && _added.Count + _modified.Count + _deleted.Count == 0;
+
+    /// <summary>The tool running now (inside a batch: the current call). For dialogs and the panel.</summary>
+    public string? Tool { get; set; }
+
+    /// <summary>The model the call worked on, so the panel can tell whether its ids still apply.</summary>
+    public string? Document { get; set; }
+
+    private readonly List<string> _approvals = new List<string>();
+
+    /// <summary>Records how a confirmation was answered. Shown in the status panel only, never in the reply.</summary>
+    public void NoteApproval(string text)
+    {
+        if (_approvals.Count < 10) _approvals.Add(text);
+    }
+
+    /// <summary>Everything the status panel shows for this call. Id lists keep up to
+    /// <see cref="ActivityDetail.MaxIds"/>; the counts stay complete.</summary>
+    public ActivityDetail ToDetail() => new ActivityDetail(
+        Document,
+        _added.Items.Take(ActivityDetail.MaxIds).ToList(), _added.Count,
+        _modified.Take(ActivityDetail.MaxIds).ToList(), _modified.Count,
+        _deleted.Items.Take(ActivityDetail.MaxIds).ToList(), _deleted.Count,
+        _warnings.Select(g => new ActivityWarning(g.Text, g.Count, g.Ids.Items.Take(ActivityDetail.MaxIds).ToList())).ToList(),
+        _dialogs.Select(d => $"{d["text"] ?? d["id"]} → {d["answer"]}").ToList(),
+        _approvals.ToList());
+
+    // Revit dialogs shown during the call, with who answered them.
+    private const int MaxDialogs = 5;
+    private readonly List<JObject> _dialogs = new List<JObject>();
+    private int _dialogCount;
+
+    /// <summary>Records a dialog: <paramref name="answer"/> is the declared answer, or null when the user answers.</summary>
+    public void AddDialog(string? id, string? text, string? answer)
+    {
+        _dialogCount++;
+        if (_dialogs.Count >= MaxDialogs) return;
+        var o = new JObject { ["id"] = id };
+        if (!string.IsNullOrEmpty(text)) o["text"] = text!.Length > 200 ? text.Substring(0, 200) + "..." : text;
+        o["answer"] = answer ?? "user";
+        _dialogs.Add(o);
+    }
 
     private sealed class WarningGroup
     {

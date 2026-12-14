@@ -6,7 +6,9 @@ using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
 using RevitFlux.Tools.CodeExecution;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace RevitFlux.Tools.Elements;
@@ -57,6 +59,24 @@ public class SendCodeToRevitTool : ICortexTool, ICommandTimeoutTool
         var scriptName = SanitizeName(input["scriptName"]?.Value<string>() ?? "script");
         var members = input["members"]?.Value<string>();
 
+        // A kept script, by name: "list" names them; otherwise its code runs through every gate below.
+        if (input["savedScript"]?.Value<string>() is { Length: > 0 } saved)
+        {
+            if (saved.Equals("list", StringComparison.OrdinalIgnoreCase))
+                return CortexResult<object>.Ok(new JObject { ["savedScripts"] = new JArray(SavedScripts().Select(s => new JObject
+                {
+                    ["name"] = s.name, ["saved"] = s.saved, ["about"] = s.about
+                })) });
+            if (!string.IsNullOrEmpty(code))
+                return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "Pass code or savedScript, not both");
+            var found = SavedScripts().FirstOrDefault(s => s.name.Equals(SanitizeName(saved), StringComparison.OrdinalIgnoreCase));
+            if (found.path == null)
+                return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, $"No kept script named '{saved}'",
+                    suggestion: "savedScript=list shows the kept scripts; keep one with reusable=true and scriptName.");
+            (code, members) = LoadScript(found.path);
+            scriptName = found.name;
+        }
+
         if (string.IsNullOrEmpty(code))
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "code is required");
 
@@ -86,7 +106,7 @@ public class SendCodeToRevitTool : ICortexTool, ICommandTimeoutTool
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Script execution cancelled by user");
 
         // Persist script to ~/.revitflux/scripts/
-        var scriptPath = PersistScript(string.IsNullOrWhiteSpace(members) ? code! : code + "\n// ---- members ----\n" + members,
+        var scriptPath = PersistScript(string.IsNullOrWhiteSpace(members) ? code! : code + "\n" + MembersMarker + "\n" + members,
             scriptName, reusable);
 
         // Build globals from session
@@ -103,6 +123,7 @@ public class SendCodeToRevitTool : ICortexTool, ICommandTimeoutTool
             uiDocument = uiDoc,
             app = uiApp!.Application,
             files = new ScriptFiles(doc.PathName),
+            args = input["args"] as JObject ?? new JObject(),
             opensOwnTransaction = ScriptRewriter.OpensOwnTransaction(allCode)
         };
 
@@ -153,6 +174,39 @@ public class SendCodeToRevitTool : ICortexTool, ICommandTimeoutTool
         {
             return "(could not save script)";
         }
+    }
+
+    private const string MembersMarker = "// ---- members ----";
+
+    /// <summary>Kept (REUSABLE) scripts, newest per name: name, save time, first comment line.</summary>
+    internal static List<(string name, string saved, string? about, string path)> SavedScripts()
+    {
+        var list = new List<(string name, string saved, string? about, string path)>();
+        if (!Directory.Exists(ScriptsFolder)) return list;
+        foreach (var file in Directory.GetFiles(ScriptsFolder, "*.cs").OrderByDescending(f => f, StringComparer.Ordinal))
+        {
+            try
+            {
+                var lines = File.ReadLines(file).Take(12).ToList();
+                if (lines.Count == 0 || !lines[0].TrimStart().StartsWith("// REUSABLE", StringComparison.OrdinalIgnoreCase)) continue;
+                var name = lines.FirstOrDefault(l => l.StartsWith("// Name: "))?.Substring(9).Trim();
+                if (string.IsNullOrEmpty(name) || list.Any(s => s.name.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
+                var saved = lines.FirstOrDefault(l => l.StartsWith("// Generated: "))?.Substring(14).Trim() ?? "";
+                var about = lines.Skip(4).FirstOrDefault(l => l.TrimStart().StartsWith("//") && !l.Contains("===="))?.Trim().TrimStart('/').Trim();
+                list.Add((name!, saved, about, file));
+            }
+            catch { /* unreadable file: skip */ }
+        }
+        return list.OrderBy(s => s.name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static (string code, string? members) LoadScript(string path)
+    {
+        var text = File.ReadAllText(path);
+        var header = text.IndexOf("// =============================================", StringComparison.Ordinal);
+        if (header >= 0) text = text.Substring(text.IndexOf('\n', header) + 1);
+        var split = text.IndexOf(MembersMarker, StringComparison.Ordinal);
+        return split < 0 ? (text, null) : (text.Substring(0, split), text.Substring(split + MembersMarker.Length));
     }
 
     /// <summary>Removes all TEMP scripts from ~/.revitflux/scripts/.</summary>

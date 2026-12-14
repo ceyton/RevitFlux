@@ -411,11 +411,11 @@ public static class CreationTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "batch_export"), Description("Export views/sheets to DWG (one file per sheet), DXF, DGN, PDF or PNG. outputDirectory must be under Documents, Desktop, Downloads, the user profile or temp.")]
+    [McpServerTool(Name = "batch_export"), Description("Export views/sheets to DWG (one file per sheet), DXF, DGN, PDF, PNG, DWF; 3D views to FBX or NWC (Navisworks); the model to gbXML (no views). outputDirectory must be under Documents, Desktop, Downloads, the user profile or temp.")]
     public static async Task<string> BatchExport(
         RevitConnectionManager revit,
         [Description("Output folder, e.g. C:\\Users\\me\\Documents\\Export")] string outputDirectory,
-        [Description("Export format: DWG | DXF | DGN | PDF | IMAGE. Default: DWG")] string? format = null,
+        [Description("DWG | DXF | DGN | PDF | IMAGE | DWF | FBX | NWC | GBXML. Default: DWG")] string? format = null,
         [Description("Sheet IDs to export")] long[]? sheetIds = null,
         [Description("View IDs to export")] long[]? viewIds = null,
         [Description("Return a job id after this many seconds and keep exporting (get_job_result)")] int? waitSeconds = null,

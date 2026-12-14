@@ -40,6 +40,21 @@ public class CallReportTests
     }
 
     [Fact]
+    public void Paused_TrialRunIsNotCounted()
+    {
+        var r = new CallReport();
+        using (r.Pause())
+        {
+            // A delete probe: committed, then rolled back without matching events.
+            r.AddChanges(new long[0], new long[] { 10, 11, 12 }, new long[] { 5 });
+            Assert.False(r.AddWarning("def", "Walls overlap", new long[] { 10 }));
+        }
+        Assert.True(r.IsEmpty);
+        r.AddChanges(new long[0], new long[] { 10 }, new long[] { 5 });
+        Assert.Equal(1, Json(r)["modelChanges"]!["deleted"]!.Value<int>());
+    }
+
+    [Fact]
     public void RolledBackGroup_CancelsItsChanges()
     {
         var r = new CallReport();

@@ -42,6 +42,7 @@ public static class ScriptSource
         sb.AppendLine("public Autodesk.Revit.ApplicationServices.Application app;");
         sb.AppendLine("public RevitFlux.Tools.Utilities.TransactionFailureHandling.FailureCapture failures;");
         sb.AppendLine("public RevitFlux.Tools.CodeExecution.ScriptFiles files;");
+        sb.AppendLine("public Newtonsoft.Json.Linq.JObject args;");
         sb.AppendLine("public RevitFlux.Tools.CodeExecution.ScriptScopes " + ScriptRewriter.TrackerName + ";");
         sb.AppendLine("public object Run() {");
         sb.AppendLine("#line 1 \"" + ScriptFile + "\"");
@@ -76,6 +77,7 @@ public static class ScriptSource
         Set("app", globals.app);
         Set("failures", globals.failures);
         Set("files", globals.files);
+        Set("args", globals.args);
         Set(ScriptRewriter.TrackerName, scopes);
         var run = type.GetMethod("Run")!;
         return () => run.Invoke(runner, null);
