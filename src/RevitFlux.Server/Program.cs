@@ -24,6 +24,7 @@ builder.Services
             "category and limit counts. Lists come as tables: \"same\" holds values shared by every row. A _preview result is " +
             "incomplete. Use dryRun before destructive or bulk changes. send_code_to_revit is a LAST RESORT: only when no " +
             "dedicated tool fits, and after the user's explicit consent. " +
+            "Calls that changed the model can become a reusable node graph with sliders (graph tool). " +
             "Failed calls are logged automatically; for a wrong result or missing tool, run_tool log_issue {tool, problem, expected}.";
     })
     .WithStdioServerTransport()

@@ -1,0 +1,458 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+
+namespace RevitFlux.Core.Graphs;
+
+public enum NodeStatus { Idle, Done, Skipped, Failed }
+
+/// <summary>What one tool call inside a graph run did.</summary>
+public sealed class ToolOutcome
+{
+    public bool Success { get; set; }
+    public string? Error { get; set; }
+    public List<long> Added { get; } = new List<long>();
+    public List<long> Modified { get; } = new List<long>();
+    public JToken? Result { get; set; }
+
+    public static ToolOutcome Fail(string error) => new ToolOutcome { Success = false, Error = error };
+}
+
+/// <summary>The state of one node after a run.</summary>
+public sealed class NodeState
+{
+    public NodeStatus Status { get; set; }
+    public string? Message { get; set; }
+    /// <summary>How many times a tool node ran (once per list item).</summary>
+    public int Runs { get; set; }
+    public Dictionary<string, JToken> Outputs { get; } = new Dictionary<string, JToken>();
+}
+
+/// <summary>The result of a whole run.</summary>
+public sealed class GraphRun
+{
+    public bool Success { get; set; } = true;
+    public string? Error { get; set; }
+    /// <summary>The node that failed, if any.</summary>
+    public string? FailedNode { get; set; }
+    public Dictionary<string, NodeState> Nodes { get; } = new Dictionary<string, NodeState>();
+    public List<long> Added { get; } = new List<long>();
+    /// <summary>Elements that existed before the run and were changed by it, each counted once.</summary>
+    public int Modified => ModifiedIds.Count(id => !Added.Contains(id));
+    internal HashSet<long> ModifiedIds { get; } = new HashSet<long>();
+    public int ToolCalls { get; set; }
+    public long ElapsedMs { get; set; }
+}
+
+/// <summary>
+/// Runs a graph: value nodes compute, tool nodes call <see cref="Runner"/>. Order follows the
+/// wires. A list that reaches a single-value input runs the node once per item (the longest list
+/// wins; shorter ones repeat their last item). Stops at the first failed tool call.
+/// </summary>
+public sealed class GraphEvaluator
+{
+    /// <summary>Most tool calls one run may make.</summary>
+    public const int MaxToolCalls = 500;
+    /// <summary>Most items a Series or Range may produce.</summary>
+    public const int MaxListItems = 1000;
+
+    public delegate ToolOutcome ToolRunner(GraphNode node, JObject args);
+
+    private readonly ToolRunner _runner;
+
+    public GraphEvaluator(ToolRunner runner) => _runner = runner;
+
+    /// <summary>Tool nodes to leave out (the canvas can mute a node). Values still flow through.</summary>
+    public ISet<string> Muted { get; set; } = new HashSet<string>();
+
+    public GraphRun Run(FluxGraph graph)
+    {
+        var clock = Stopwatch.StartNew();
+        var run = new GraphRun();
+        foreach (var node in graph.Nodes) run.Nodes[node.Id] = new NodeState();
+
+        List<GraphNode> order;
+        try { order = Order(graph); }
+        catch (InvalidOperationException ex)
+        {
+            run.Success = false;
+            run.Error = ex.Message;
+            return run;
+        }
+
+        var failed = false;
+        foreach (var node in order)
+        {
+            var state = run.Nodes[node.Id];
+            if (failed)
+            {
+                state.Status = NodeStatus.Skipped;
+                continue;
+            }
+            try
+            {
+                if (node.Kind == NodeKind.Tool)
+                {
+                    if (Muted.Contains(node.Id))
+                    {
+                        state.Status = NodeStatus.Skipped;
+                        state.Message = "Muted";
+                        state.Outputs["added"] = new JArray();
+                        state.Outputs["modified"] = new JArray();
+                        state.Outputs["result"] = new JArray();
+                        continue;
+                    }
+                    RunTool(graph, node, state, run);
+                }
+                else
+                {
+                    Compute(graph, node, state, run);
+                }
+                if (state.Status != NodeStatus.Failed) state.Status = NodeStatus.Done;
+            }
+            catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidOperationException or OverflowException)
+            {
+                state.Status = NodeStatus.Failed;
+                state.Message = ex.Message;
+            }
+
+            if (state.Status == NodeStatus.Failed)
+            {
+                failed = true;
+                run.Success = false;
+                run.FailedNode = node.Id;
+                run.Error = $"{node.DisplayTitle}: {state.Message}";
+            }
+        }
+        run.ElapsedMs = clock.ElapsedMilliseconds;
+        return run;
+    }
+
+    /// <summary>Nodes in an order where every node comes after what feeds it; position breaks ties (left to right, top to bottom).</summary>
+    public static List<GraphNode> Order(FluxGraph graph)
+    {
+        var pending = graph.Nodes.ToDictionary(n => n.Id, n => graph.Wires.Where(w => w.To == n.Id).Select(w => w.From).Distinct().Count());
+        var ready = new List<GraphNode>(graph.Nodes.Where(n => pending[n.Id] == 0));
+        var order = new List<GraphNode>();
+        while (ready.Count > 0)
+        {
+            var next = ready.OrderBy(n => n.X).ThenBy(n => n.Y).First();
+            ready.Remove(next);
+            order.Add(next);
+            foreach (var target in graph.Wires.Where(w => w.From == next.Id).Select(w => w.To).Distinct())
+            {
+                if (--pending[target] == 0) ready.Add(graph.Node(target)!);
+            }
+        }
+        if (order.Count != graph.Nodes.Count) throw new InvalidOperationException("The wires form a loop");
+        return order;
+    }
+
+    /// <summary>The value of an input: what is wired in (several wires join into one list), else its own value.</summary>
+    private static JToken? InputValue(FluxGraph graph, GraphNode node, GraphInput input, GraphRun run)
+    {
+        var wires = graph.Into(node.Id, input.Name).ToList();
+        if (wires.Count == 0) return input.Value;
+        var values = new List<JToken>();
+        foreach (var w in wires)
+        {
+            if (!run.Nodes.TryGetValue(w.From, out var source) || !source.Outputs.TryGetValue(w.FromPort, out var v)) continue;
+            values.Add(v);
+        }
+        if (values.Count == 1) return values[0];
+        var joined = new JArray();
+        foreach (var v in values)
+        {
+            if (v is JArray a) foreach (var item in a) joined.Add(item.DeepClone());
+            else joined.Add(v.DeepClone());
+        }
+        return joined;
+    }
+
+    private void RunTool(FluxGraph graph, GraphNode node, NodeState state, GraphRun run)
+    {
+        if (string.IsNullOrEmpty(node.Tool)) throw new ArgumentException("No tool chosen");
+        var template = node.Args ?? new JObject();
+
+        // Ids inputs take a whole list; other inputs run the node once per item.
+        var values = new List<(GraphInput input, JToken? value, bool perItem)>();
+        var count = 1;
+        foreach (var input in node.Inputs)
+        {
+            var value = InputValue(graph, node, input, run);
+            var wired = graph.Into(node.Id, input.Name).Any();
+            if (input.Type == PortType.Ids)
+            {
+                values.Add((input, Ids(value), false));
+                continue;
+            }
+            // A recorded list value (e.g. a color [r,g,b]) is one value; only wired lists iterate.
+            var perItem = wired && value is JArray;
+            if (perItem)
+            {
+                var n = ((JArray)value!).Count;
+                if (n == 0) count = 0;
+                else if (count != 0) count = Math.Max(count, n);
+            }
+            values.Add((input, value, perItem));
+        }
+
+        state.Outputs["added"] = new JArray();
+        state.Outputs["modified"] = new JArray();
+        var results = new JArray();
+        state.Outputs["result"] = results;
+        if (count == 0)
+        {
+            state.Message = "No items: an empty list came in";
+            return;
+        }
+        if (run.ToolCalls + count > MaxToolCalls)
+            throw new InvalidOperationException($"This run would make more than {MaxToolCalls} tool calls");
+
+        var added = (JArray)state.Outputs["added"];
+        var modified = (JArray)state.Outputs["modified"];
+        for (var i = 0; i < count; i++)
+        {
+            var args = (JObject)template.DeepClone();
+            foreach (var (input, value, perItem) in values)
+            {
+                if (string.IsNullOrEmpty(input.Path)) continue;
+                var v = perItem ? Item((JArray)value!, i) : value;
+                ArgPaths.Set(args, input.Path!, Coerce(v, input.Type));
+            }
+            run.ToolCalls++;
+            var outcome = _runner(node, args);
+            state.Runs++;
+            if (!outcome.Success)
+            {
+                state.Status = NodeStatus.Failed;
+                state.Message = count > 1 ? $"Item {i + 1} of {count}: {outcome.Error}" : outcome.Error;
+                return;
+            }
+            foreach (var id in outcome.Added) { added.Add(id); run.Added.Add(id); }
+            foreach (var id in outcome.Modified) modified.Add(id);
+            foreach (var id in outcome.Modified) run.ModifiedIds.Add(id);
+            results.Add(outcome.Result ?? JValue.CreateNull());
+        }
+        state.Message = Describe(added.Count, modified.Count, count);
+        if (count == 1) state.Outputs["result"] = results[0];
+    }
+
+    private static string Describe(int added, int modified, int runs)
+    {
+        var parts = new List<string>();
+        if (added > 0) parts.Add($"{added} added");
+        if (modified > 0) parts.Add($"{modified} modified");
+        if (runs > 1) parts.Add($"{runs} runs");
+        return parts.Count == 0 ? "No changes" : string.Join(" · ", parts);
+    }
+
+    private static JToken Item(JArray list, int i) => list[Math.Min(i, list.Count - 1)];
+
+    /// <summary>Any value as a flat list of element ids.</summary>
+    private static JArray Ids(JToken? value)
+    {
+        var ids = new JArray();
+        void Add(JToken? t)
+        {
+            switch (t)
+            {
+                case JArray a: foreach (var x in a) Add(x); break;
+                case JValue v when v.Type is JTokenType.Integer or JTokenType.Float: ids.Add((long)Math.Round(v.Value<double>())); break;
+                case JValue v when v.Type == JTokenType.String && long.TryParse(v.Value<string>(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n): ids.Add(n); break;
+            }
+        }
+        Add(value);
+        return ids;
+    }
+
+    /// <summary>Makes a value fit its input: 1500.0 into an integer, "1" into a toggle, a number into a point's x.</summary>
+    public static JToken Coerce(JToken? value, PortType type)
+    {
+        if (value == null || value.Type == JTokenType.Null) return JValue.CreateNull();
+        switch (type)
+        {
+            case PortType.Number:
+                return new JValue(ToDouble(value));
+            case PortType.Integer:
+                return new JValue((long)Math.Round(ToDouble(value)));
+            case PortType.Bool:
+                return value.Type == JTokenType.Boolean ? value.DeepClone()
+                    : value.Type == JTokenType.String ? new JValue(string.Equals(value.Value<string>(), "true", StringComparison.OrdinalIgnoreCase) || value.Value<string>() == "1")
+                    : new JValue(ToDouble(value) != 0);
+            case PortType.Text:
+                return value.Type == JTokenType.String ? value.DeepClone()
+                    : value is JValue v ? new JValue(Convert.ToString(v.Value, CultureInfo.InvariantCulture)) : new JValue(value.ToString(Newtonsoft.Json.Formatting.None));
+            case PortType.Point:
+                if (value is JObject p) return p.DeepClone();
+                throw new ArgumentException("A point input needs a point {x, y, z}");
+            default:
+                return value.DeepClone();
+        }
+    }
+
+    public static double ToDouble(JToken? value)
+    {
+        if (value == null) return 0;
+        switch (value.Type)
+        {
+            case JTokenType.Integer:
+            case JTokenType.Float:
+                return value.Value<double>();
+            case JTokenType.Boolean:
+                return value.Value<bool>() ? 1 : 0;
+            case JTokenType.String:
+                if (double.TryParse(value.Value<string>(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) return d;
+                throw new FormatException($"'{value}' is not a number");
+            case JTokenType.Array:
+                var a = (JArray)value;
+                if (a.Count == 1) return ToDouble(a[0]);
+                throw new FormatException("A list came in where one number was expected");
+            case JTokenType.Null:
+                return 0;
+            default:
+                throw new FormatException("Not a number");
+        }
+    }
+
+    private static void Compute(FluxGraph graph, GraphNode node, NodeState state, GraphRun run)
+    {
+        JToken Value(string name) => InputValue(graph, node, node.FindInput(name)!, run) ?? new JValue(0);
+
+        switch (node.Kind)
+        {
+            case NodeKind.Number:
+                state.Outputs["value"] = new JValue(node.Value);
+                state.Message = Format(node.Value);
+                break;
+            case NodeKind.Toggle:
+                state.Outputs["value"] = new JValue(node.Value != 0);
+                break;
+            case NodeKind.Text:
+                state.Outputs["value"] = new JValue(node.Text ?? "");
+                break;
+            case NodeKind.Point:
+            {
+                var result = Zip(new[] { Value("x"), Value("y"), Value("z") },
+                    v => new JObject { ["x"] = v[0], ["y"] = v[1], ["z"] = v[2] });
+                state.Outputs["point"] = result;
+                state.Message = result is JArray pts ? $"{pts.Count} points" : null;
+                break;
+            }
+            case NodeKind.Series:
+            {
+                var start = ToDouble(Value("start"));
+                var step = ToDouble(Value("step"));
+                var n = Count(ToDouble(Value("count")));
+                var list = new JArray();
+                for (var i = 0; i < n; i++) list.Add(Round(start + step * i));
+                state.Outputs["list"] = list;
+                state.Message = Preview(list);
+                break;
+            }
+            case NodeKind.Range:
+            {
+                var from = ToDouble(Value("from"));
+                var to = ToDouble(Value("to"));
+                var n = Count(ToDouble(Value("count")));
+                var list = new JArray();
+                for (var i = 0; i < n; i++) list.Add(Round(n == 1 ? from : from + (to - from) * i / (n - 1)));
+                state.Outputs["list"] = list;
+                state.Message = Preview(list);
+                break;
+            }
+            case NodeKind.Expression:
+            {
+                var formula = FluxExpression.Parse(node.Text ?? "");
+                var names = node.Inputs.Select(i => i.Name).ToList();
+                var inputs = names.Select(n => Value(n)).ToArray();
+                var result = Zip(inputs, v =>
+                {
+                    var map = new Dictionary<string, double>();
+                    for (var i = 0; i < names.Count; i++) map[names[i]] = ToDouble(v[i]);
+                    var x = formula.Evaluate(map);
+                    if (double.IsNaN(x) || double.IsInfinity(x)) throw new FormatException("The result is not a number (division by zero?)");
+                    return new JValue(Round(x));
+                });
+                state.Outputs["result"] = result;
+                state.Message = result is JArray list ? Preview(list) : Format(ToDouble(result));
+                break;
+            }
+            case NodeKind.Item:
+            {
+                var list = Value("list") as JArray ?? new JArray(Value("list"));
+                var index = Value("index");
+                JToken Pick(JToken i)
+                {
+                    var k = (int)Math.Round(ToDouble(i));
+                    // Negative counts from the end, like -1 for the last item.
+                    var at = k < 0 ? list.Count + k : k;
+                    if (at < 0 || at >= list.Count)
+                        throw new ArgumentException(list.Count == 0 ? "The list is empty" : $"Item {k} is outside a list of {list.Count}");
+                    return list[at].DeepClone();
+                }
+                var picked = index is JArray many ? new JArray(many.Select(Pick)) : Pick(index);
+                state.Outputs["item"] = picked;
+                state.Message = Preview(picked);
+                break;
+            }
+            case NodeKind.Watch:
+            {
+                var value = Value("value");
+                state.Outputs["value"] = value;
+                state.Message = Preview(value);
+                break;
+            }
+        }
+    }
+
+    private static int Count(double value)
+    {
+        var n = (int)Math.Round(value);
+        if (n < 0) throw new ArgumentException("count cannot be negative");
+        if (n > MaxListItems) throw new ArgumentException($"count is capped at {MaxListItems}");
+        return n;
+    }
+
+    /// <summary>Applies <paramref name="make"/> item by item when any input is a list (longest list), else once.</summary>
+    private static JToken Zip(JToken[] inputs, Func<JToken[], JToken> make)
+    {
+        var lists = inputs.Select(i => i as JArray).ToArray();
+        if (lists.All(l => l == null)) return make(inputs);
+        if (lists.Any(l => l != null && l.Count == 0)) return new JArray();
+        var n = lists.Where(l => l != null).Max(l => l!.Count);
+        if (n > MaxListItems) throw new ArgumentException($"Lists are capped at {MaxListItems} items");
+        var result = new JArray();
+        for (var i = 0; i < n; i++)
+            result.Add(make(inputs.Select((v, k) => lists[k] != null ? Item(lists[k]!, i) : v).ToArray()));
+        return result;
+    }
+
+    private static double Round(double x) => Math.Round(x, 9);
+
+    public static string Format(double x) => Math.Round(x, 6).ToString("0.######", CultureInfo.InvariantCulture);
+
+    /// <summary>A short view of a value: "3 items: 0, 1000, 2000" or the value itself.</summary>
+    public static string Preview(JToken? value)
+    {
+        if (value == null || value.Type == JTokenType.Null) return "Nothing";
+        if (value is JArray list)
+        {
+            var head = string.Join(", ", list.Take(4).Select(Short));
+            return list.Count == 0 ? "Empty list" : $"{list.Count} item{(list.Count == 1 ? "" : "s")}: {head}{(list.Count > 4 ? ", …" : "")}";
+        }
+        return Short(value);
+    }
+
+    private static string Short(JToken t)
+    {
+        if (t.Type is JTokenType.Float or JTokenType.Integer) return Format(t.Value<double>());
+        if (t is JObject o && ArgPaths.IsPoint(o))
+            return "(" + string.Join(", ", o.Properties().Select(p => Format(p.Value.Value<double>()))) + ")";
+        var s = t.Type == JTokenType.String ? t.Value<string>() ?? "" : t.ToString(Newtonsoft.Json.Formatting.None);
+        return s.Length <= 60 ? s : s.Substring(0, 59) + "…";
+    }
+}

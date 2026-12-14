@@ -41,6 +41,11 @@ public sealed class CallReport
     public void AddChanges(IEnumerable<long> added, IEnumerable<long> modified, IEnumerable<long> deleted)
     {
         if (_paused > 0) return;
+        if (_steps.Count > 0)
+        {
+            added = added.ToList(); modified = modified.ToList(); deleted = deleted.ToList();
+            foreach (var step in _steps) step.Apply(added, modified, deleted, undo: false);
+        }
         foreach (var id in added)
         {
             if (!_deleted.Remove(id)) _added.Add(id);
@@ -61,6 +66,11 @@ public sealed class CallReport
     public void UndoChanges(IEnumerable<long> added, IEnumerable<long> modified, IEnumerable<long> deleted)
     {
         if (_paused > 0) return;
+        if (_steps.Count > 0)
+        {
+            added = added.ToList(); modified = modified.ToList(); deleted = deleted.ToList();
+            foreach (var step in _steps) step.Apply(added, modified, deleted, undo: true);
+        }
         foreach (var id in added)
         {
             if (!_deleted.Remove(id)) _added.Add(id);
@@ -73,6 +83,50 @@ public sealed class CallReport
     }
 
     private int _paused;
+    private readonly List<Step> _steps = new List<Step>();
+
+    /// <summary>Collects the changes of one part of the call (a node of a graph run) until disposed,
+    /// on top of the call's own totals.</summary>
+    public Step BeginStep()
+    {
+        var step = new Step(this);
+        _steps.Add(step);
+        return step;
+    }
+
+    /// <summary>Changes of one part of a call. Net effect, like the call's own.</summary>
+    public sealed class Step : IDisposable
+    {
+        private CallReport? _owner;
+        private readonly Ordered _added = new Ordered();
+        private readonly Ordered _modified = new Ordered();
+
+        internal Step(CallReport owner) => _owner = owner;
+
+        public IReadOnlyList<long> Added => _added.Items.ToList();
+        public IReadOnlyList<long> Modified => _modified.Items.ToList();
+
+        internal void Apply(IEnumerable<long> added, IEnumerable<long> modified, IEnumerable<long> deleted, bool undo)
+        {
+            foreach (var id in added) _added.Add(id);
+            if (!undo) foreach (var id in modified) { if (!_added.Contains(id)) _modified.Add(id); }
+            else foreach (var id in modified) _modified.Remove(id);
+            foreach (var id in deleted) { _added.Remove(id); _modified.Remove(id); }
+        }
+
+        /// <summary>Drops what a rolled-back group undid: elements that no longer exist.</summary>
+        public void Verify(Func<long, bool> exists)
+        {
+            foreach (var id in _added.Items.ToList()) if (!exists(id)) _added.Remove(id);
+            foreach (var id in _modified.Items.ToList()) if (!exists(id)) _modified.Remove(id);
+        }
+
+        public void Dispose()
+        {
+            _owner?._steps.Remove(this);
+            _owner = null;
+        }
+    }
 
     /// <summary>Ignores changes and warnings until disposed: for a trial run a tool commits and
     /// then rolls back (a delete probe, a temporary crop). Its rollback cannot be matched

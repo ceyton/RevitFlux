@@ -47,6 +47,12 @@ internal sealed class StatusPanelHost
             {
                 try
                 {
+                    // An error on this thread must never take Revit down.
+                    Dispatcher.CurrentDispatcher.UnhandledException += (_, e) =>
+                    {
+                        System.Diagnostics.Trace.WriteLine($"[RevitFlux] Status panel error: {e.Exception}");
+                        e.Handled = true;
+                    };
                     _panel = new StatusPanel(_log, _actions, _revitWindow, _dark);
                     _panel.SetService(_running, _port);
                     _dispatcher = Dispatcher.CurrentDispatcher;

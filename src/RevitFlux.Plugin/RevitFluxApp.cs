@@ -26,6 +26,8 @@ public class RevitFluxApp : IExternalApplication
     private ExternalEvent? _selectEvent;
     private readonly UI.SelectElementsHandler _selectHandler = new UI.SelectElementsHandler();
     private UI.StatusPanelHost? _statusPanel;
+    private Graphs.GraphCanvasHost? _canvas;
+    private Graphs.GraphTool? _graphTool;
     private System.Windows.Threading.Dispatcher? _revitDispatcher;
     private string _revitVersion = "";
 
@@ -92,6 +94,10 @@ public class RevitFluxApp : IExternalApplication
                 _router.RegisterToolsFromAssembly(toolsAssembly);
             }
             _router.RegisterTool(new BatchExecuteTool(_router));
+            _graphTool = new Graphs.GraphTool(_router);
+            _router.RegisterTool(_graphTool);
+            _canvas = new Graphs.GraphCanvasHost(new CanvasActions(this), () => UI.RevitSettingsHost.IsRevitDark);
+            Graphs.GraphTool.Canvas = _canvas;
 
             // Create thread dispatcher for Revit main thread execution
             var executionHandler = new ToolExecutionHandler();
@@ -172,6 +178,8 @@ public class RevitFluxApp : IExternalApplication
             if (_session != null) _session.AutoModeChanged -= OnAutoModeChanged;
             _socketService?.Stop();
             _statusPanel?.Shutdown();
+            _canvas?.Shutdown();
+            Graphs.GraphTool.Canvas = null;
             application.ControlledApplication.DocumentOpened -= OnDocumentOpened;
             application.ControlledApplication.DocumentClosing -= OnDocumentClosing;
             application.DialogBoxShowing -= OnDialogBoxShowing;
@@ -253,6 +261,56 @@ public class RevitFluxApp : IExternalApplication
         }
     }
 
+    /// <summary>Shows the node canvas. Any thread.</summary>
+    public void ShowCanvas() => _canvas?.Show(null);
+
+    /// <summary>What the canvas asks of the add-in, called on the canvas thread.</summary>
+    private sealed class CanvasActions : Graphs.IGraphActions
+    {
+        private readonly RevitFluxApp _app;
+        public CanvasActions(RevitFluxApp app) => _app = app;
+
+        public Core.Graphs.CallHistory History => _app._router!.History;
+        public Core.Graphs.GraphStore Store => _app._graphTool!.Store;
+
+        public System.Collections.Generic.IReadOnlyList<string> ToolNames() =>
+            System.Linq.Enumerable.ToList(System.Linq.Enumerable.Where(_app._router!.GetAvailableToolNames(),
+                n => !_app._router.IsToolReadOnly(n) && Core.Graphs.CallHistory.Records(n) && n != "send_code_to_revit"));
+
+        public Newtonsoft.Json.Linq.JObject Run(Core.Graphs.FluxGraph graph, string key, bool replace,
+            System.Collections.Generic.IReadOnlyCollection<string> muted)
+        {
+            var input = new Newtonsoft.Json.Linq.JObject
+            {
+                ["action"] = "run",
+                ["graph"] = Newtonsoft.Json.Linq.JObject.FromObject(graph),
+                ["key"] = key,
+                ["replace"] = replace,
+                ["detail"] = true,
+                ["muted"] = new Newtonsoft.Json.Linq.JArray(muted)
+            };
+            var result = _app._router!.Route("graph", input);
+            if (result.Success)
+                return result.Data as Newtonsoft.Json.Linq.JObject
+                       ?? Newtonsoft.Json.Linq.JObject.FromObject(result.Data!);
+            return new Newtonsoft.Json.Linq.JObject
+            {
+                ["success"] = false,
+                ["error"] = result.Error?.Message ?? "The run failed",
+                ["rolledBack"] = result.Error?.Code != Core.Results.CortexErrorCode.Timeout
+            };
+        }
+
+        public void Bake(string key) => _app._router!.Route("graph", new Newtonsoft.Json.Linq.JObject { ["action"] = "bake", ["key"] = key });
+
+        public void Select(System.Collections.Generic.IReadOnlyList<long> ids, Action<string> done)
+        {
+            _app._selectHandler.Set(ids, true, null, done);
+            if (_app._selectEvent?.Raise() is not ExternalEventRequest.Accepted and not ExternalEventRequest.Pending)
+                done("Revit is busy. Try again in a moment.");
+        }
+    }
+
     /// <summary>The panel's buttons, called on the panel's thread.</summary>
     private sealed class StatusActions : UI.IStatusActions
     {
@@ -330,6 +388,15 @@ public class RevitFluxApp : IExternalApplication
         statusBtn.Image = IconFactory.CreateStatusIcon(16);
         statusBtn.LargeImage = IconFactory.CreateStatusIcon(32);
         panel.AddItem(statusBtn);
+
+        // Node canvas
+        var canvasBtn = new PushButtonData(
+            "ID_REVITFLUX_CANVAS", "Canvas",
+            assemblyLocation, "RevitFlux.Plugin.Commands.ShowCanvas");
+        canvasBtn.ToolTip = "Turn what the assistant did into nodes you can edit, drive with sliders and run again";
+        canvasBtn.Image = IconFactory.CreateCanvasIcon(16);
+        canvasBtn.LargeImage = IconFactory.CreateCanvasIcon(32);
+        panel.AddItem(canvasBtn);
 
         // Settings button
         var settingsBtn = new PushButtonData(

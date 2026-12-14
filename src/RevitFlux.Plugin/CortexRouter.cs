@@ -176,6 +176,8 @@ public class CortexRouter
 
         var item = Activity.Begin(toolName);
         CortexResult<object>? result = null;
+        // Arguments as sent, before a tool can change them: the call may become a graph node.
+        var args = Recordable(toolName) ? (JObject)input.DeepClone() : null;
         ActivityLog.Ambient = item;
         try
         {
@@ -186,7 +188,43 @@ public class CortexRouter
         {
             ActivityLog.Ambient = null;
             Activity.End(item, result ?? CortexResult<object>.Fail(CortexErrorCode.Unknown, "The call threw an exception"));
+            if (args != null && result?.Success == true && item.State != ActivityState.Background)
+            {
+                try { Record(toolName, args, item); }
+                catch (Exception ex) { Trace.WriteLine($"[RevitFlux] Recording a call failed: {ex.Message}"); }
+            }
         }
+    }
+
+    /// <summary>Model-changing calls of this session, for the node canvas and the graph tool.</summary>
+    public Core.Graphs.CallHistory History { get; } = new Core.Graphs.CallHistory();
+
+    public bool HasTool(string name) => _tools.ContainsKey(name);
+
+    private bool Recordable(string toolName) =>
+        toolName == "batch_execute" || (_tools.ContainsKey(toolName) && !IsToolReadOnly(toolName) && Core.Graphs.CallHistory.Records(toolName));
+
+    private void Record(string toolName, JObject args, ActivityItem item)
+    {
+        args.Remove("waitSeconds");
+        // Only calls that changed the model: a write tool asked to list or preview is not an operation.
+        var detail = item.Detail;
+        if (detail == null || detail.AddedCount + detail.ModifiedCount + detail.DeletedCount == 0) return;
+        var at = item.StartedUtc;
+        if (toolName == "batch_execute")
+        {
+            // Each call of the batch on its own; which ids each created is not known.
+            foreach (var call in (args["calls"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
+            {
+                var name = call["method"]?.Value<string>() ?? "";
+                if (!Recordable(name) || name == "batch_execute") continue;
+                var callArgs = call["params"] as JObject ?? new JObject();
+                callArgs.Remove("waitSeconds");
+                History.Add(new Core.Graphs.RecordedCall(name, callArgs, at, document: detail.Document));
+            }
+            return;
+        }
+        History.Add(new Core.Graphs.RecordedCall(toolName, args, at, detail.Added, detail.Modified, item.Summary, detail.Document));
     }
 
     private CortexResult<object> RouteCall(string toolName, JObject input)

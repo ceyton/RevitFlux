@@ -1,0 +1,272 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Converters;
+using Newtonsoft.Json.Linq;
+
+namespace RevitFlux.Core.Graphs;
+
+/// <summary>What a node is. Tool nodes run a RevitFlux tool; the others compute values.</summary>
+[JsonConverter(typeof(StringEnumConverter), true)]
+public enum NodeKind { Tool, Number, Toggle, Text, Point, Series, Range, Expression, Watch, Item }
+
+/// <summary>The kind of value a port carries. A list arriving at a single-value port runs the node once per item.</summary>
+[JsonConverter(typeof(StringEnumConverter), true)]
+public enum PortType { Number, Integer, Text, Bool, Point, Ids, Any }
+
+/// <summary>
+/// A node graph: recorded or hand-built tool calls whose inputs can be edited, wired to sliders
+/// and run again. Saved as JSON in ~/.revitflux/graphs.
+/// </summary>
+public sealed class FluxGraph
+{
+    public const int Version = 1;
+
+    [JsonProperty("format")] public int Format { get; set; } = Version;
+    [JsonProperty("name")] public string Name { get; set; } = "Untitled";
+    [JsonProperty("description", NullValueHandling = NullValueHandling.Ignore)] public string? Description { get; set; }
+    [JsonProperty("nodes")] public List<GraphNode> Nodes { get; set; } = new List<GraphNode>();
+    [JsonProperty("wires")] public List<GraphWire> Wires { get; set; } = new List<GraphWire>();
+
+    public GraphNode? Node(string id) => Nodes.FirstOrDefault(n => n.Id == id);
+
+    /// <summary>A new node id: n1, n2, ...</summary>
+    public string NextId()
+    {
+        var max = 0;
+        foreach (var n in Nodes)
+            if (n.Id.Length > 1 && n.Id[0] == 'n' && int.TryParse(n.Id.Substring(1), out var i) && i > max) max = i;
+        return "n" + (max + 1);
+    }
+
+    public GraphNode Add(GraphNode node)
+    {
+        if (string.IsNullOrEmpty(node.Id) || Node(node.Id) != null) node.Id = NextId();
+        Nodes.Add(node);
+        return node;
+    }
+
+    /// <summary>Removes a node and every wire touching it.</summary>
+    public void Remove(string nodeId)
+    {
+        Nodes.RemoveAll(n => n.Id == nodeId);
+        Wires.RemoveAll(w => w.From == nodeId || w.To == nodeId);
+    }
+
+    /// <summary>Connects an output to an input. Replaces what fed that input unless <paramref name="add"/>.</summary>
+    public GraphWire? Connect(string from, string fromPort, string to, string toPort, bool add = false)
+    {
+        if (from == to) return null;
+        var source = Node(from);
+        var target = Node(to);
+        if (source == null || target == null) return null;
+        if (!source.OutputNames().Contains(fromPort) || target.FindInput(toPort) == null) return null;
+        if (CreatesCycle(from, to)) return null;
+        if (!add) Wires.RemoveAll(w => w.To == to && w.ToPort == toPort);
+        if (Wires.Any(w => w.From == from && w.FromPort == fromPort && w.To == to && w.ToPort == toPort)) return null;
+        var wire = new GraphWire { From = from, FromPort = fromPort, To = to, ToPort = toPort };
+        Wires.Add(wire);
+        return wire;
+    }
+
+    /// <summary>True when <paramref name="to"/> already feeds <paramref name="from"/>.</summary>
+    public bool CreatesCycle(string from, string to)
+    {
+        var seen = new HashSet<string>();
+        var stack = new Stack<string>();
+        stack.Push(from);
+        while (stack.Count > 0)
+        {
+            var id = stack.Pop();
+            if (id == to) return true;
+            if (!seen.Add(id)) continue;
+            foreach (var w in Wires.Where(w => w.To == id)) stack.Push(w.From);
+        }
+        return false;
+    }
+
+    public IEnumerable<GraphWire> Into(string nodeId, string port) => Wires.Where(w => w.To == nodeId && w.ToPort == port);
+
+    /// <summary>Numbers, toggles and texts with a name: what a caller can set by name on a run.</summary>
+    public IEnumerable<GraphNode> Parameters => Nodes.Where(n => n.IsParameter && !string.IsNullOrEmpty(n.Name));
+
+    public string ToJson() => JsonConvert.SerializeObject(this, Formatting.Indented);
+
+    public static FluxGraph FromJson(string json)
+    {
+        var graph = JsonConvert.DeserializeObject<FluxGraph>(json) ?? new FluxGraph();
+        graph.Repair();
+        return graph;
+    }
+
+    public FluxGraph Clone() => FromJson(JsonConvert.SerializeObject(this));
+
+    /// <summary>Fixes what a hand-written graph may get wrong: missing ids, fixed ports, dangling wires.</summary>
+    public void Repair()
+    {
+        Nodes ??= new List<GraphNode>();
+        Wires ??= new List<GraphWire>();
+        var ids = new HashSet<string>();
+        foreach (var node in Nodes)
+        {
+            if (string.IsNullOrEmpty(node.Id) || !ids.Add(node.Id))
+            {
+                node.Id = NextId();
+                ids.Add(node.Id);
+            }
+            node.EnsurePorts();
+        }
+        Wires.RemoveAll(w => Node(w.From) is not GraphNode a || Node(w.To) is not GraphNode b
+                             || !a.OutputNames().Contains(w.FromPort) || b.FindInput(w.ToPort) == null);
+    }
+}
+
+/// <summary>One node. Which members apply depends on <see cref="Kind"/>.</summary>
+public sealed class GraphNode
+{
+    [JsonProperty("id")] public string Id { get; set; } = "";
+    [JsonProperty("kind")] public NodeKind Kind { get; set; }
+    [JsonProperty("title", NullValueHandling = NullValueHandling.Ignore)] public string? Title { get; set; }
+    /// <summary>Parameters: the name a caller sets it by (graph run set:{name:value}).</summary>
+    [JsonProperty("name", NullValueHandling = NullValueHandling.Ignore)] public string? Name { get; set; }
+    [JsonProperty("x")] public double X { get; set; }
+    [JsonProperty("y")] public double Y { get; set; }
+
+    /// <summary>Tool nodes: the tool and its arguments. Inputs write into these by path.</summary>
+    [JsonProperty("tool", NullValueHandling = NullValueHandling.Ignore)] public string? Tool { get; set; }
+    [JsonProperty("args", NullValueHandling = NullValueHandling.Ignore)] public JObject? Args { get; set; }
+
+    [JsonProperty("inputs")] public List<GraphInput> Inputs { get; set; } = new List<GraphInput>();
+
+    /// <summary>Number: value and slider range. Toggle: value 0/1.</summary>
+    [JsonProperty("value", DefaultValueHandling = DefaultValueHandling.Include)] public double Value { get; set; }
+    [JsonProperty("min", NullValueHandling = NullValueHandling.Ignore)] public double? Min { get; set; }
+    [JsonProperty("max", NullValueHandling = NullValueHandling.Ignore)] public double? Max { get; set; }
+    [JsonProperty("step", NullValueHandling = NullValueHandling.Ignore)] public double? Step { get; set; }
+    /// <summary>Text: the text. Expression: the formula.</summary>
+    [JsonProperty("text", NullValueHandling = NullValueHandling.Ignore)] public string? Text { get; set; }
+
+    [JsonIgnore] public bool IsParameter => Kind is NodeKind.Number or NodeKind.Toggle or NodeKind.Text;
+
+    [JsonIgnore]
+    public string DisplayTitle => !string.IsNullOrEmpty(Title) ? Title!
+        : Kind == NodeKind.Tool ? Friendly(Tool ?? "Tool")
+        : !string.IsNullOrEmpty(Name) ? Name! : Kind.ToString();
+
+    public GraphInput? FindInput(string name) => Inputs.FirstOrDefault(i => i.Name == name);
+
+    public IReadOnlyList<string> OutputNames() => Kind switch
+    {
+        NodeKind.Tool => ToolOutputs,
+        NodeKind.Watch => Array.Empty<string>(),
+        NodeKind.Point => new[] { "point" },
+        NodeKind.Series or NodeKind.Range => new[] { "list" },
+        NodeKind.Expression => new[] { "result" },
+        NodeKind.Item => new[] { "item" },
+        _ => new[] { "value" }
+    };
+
+    /// <summary>added: elements the call created. modified: existing elements it changed. result: its reply.</summary>
+    public static readonly string[] ToolOutputs = { "added", "modified", "result" };
+
+    public static PortType OutputType(NodeKind kind, string port) => kind switch
+    {
+        NodeKind.Tool => port == "result" ? PortType.Any : PortType.Ids,
+        NodeKind.Number or NodeKind.Series or NodeKind.Range or NodeKind.Expression => PortType.Number,
+        NodeKind.Toggle => PortType.Bool,
+        NodeKind.Text => PortType.Text,
+        NodeKind.Point => PortType.Point,
+        _ => PortType.Any
+    };
+
+    /// <summary>Gives value nodes their fixed inputs and expressions one input per variable; keeps values already set.</summary>
+    public void EnsurePorts()
+    {
+        Inputs ??= new List<GraphInput>();
+        switch (Kind)
+        {
+            case NodeKind.Point:
+                Fixed(("x", PortType.Number, 0), ("y", PortType.Number, 0), ("z", PortType.Number, 0));
+                break;
+            case NodeKind.Series:
+                Fixed(("start", PortType.Number, 0), ("step", PortType.Number, 1000), ("count", PortType.Integer, 5));
+                break;
+            case NodeKind.Range:
+                Fixed(("from", PortType.Number, 0), ("to", PortType.Number, 10000), ("count", PortType.Integer, 5));
+                break;
+            case NodeKind.Item:
+                Fixed(("list", PortType.Any, 0), ("index", PortType.Integer, 0));
+                if (FindInput("list")!.Value?.Type == JTokenType.Integer && FindInput("list")!.Value!.Value<long>() == 0)
+                    FindInput("list")!.Value = new JArray();
+                break;
+            case NodeKind.Watch:
+                Fixed(("value", PortType.Any, 0));
+                Inputs[0].Value = null;
+                break;
+            case NodeKind.Expression:
+                Text ??= "a";
+                var vars = FluxExpression.TryVariables(Text) ?? Inputs.Select(i => i.Name).ToList();
+                Inputs = vars.Select(v => FindInput(v) ?? new GraphInput { Name = v, Type = PortType.Number, Value = 0 }).ToList();
+                break;
+            case NodeKind.Number:
+                Min ??= Math.Min(0, Value);
+                Max ??= Math.Max(Value == 0 ? 10 : Math.Abs(Value) * 2, Min.Value + 1);
+                Step ??= NiceStep(Max.Value - Min.Value);
+                Inputs.Clear();
+                break;
+            case NodeKind.Toggle:
+            case NodeKind.Text:
+                Inputs.Clear();
+                break;
+        }
+    }
+
+    private void Fixed(params (string name, PortType type, double value)[] ports)
+    {
+        Inputs = ports.Select(p =>
+        {
+            var existing = FindInput(p.name);
+            if (existing != null) { existing.Type = p.type; return existing; }
+            return new GraphInput { Name = p.name, Type = p.type, Value = p.value };
+        }).ToList();
+    }
+
+    /// <summary>A round slider step for a range: 1, 2, 5 times a power of ten, about 1/100 of it.</summary>
+    public static double NiceStep(double span)
+    {
+        if (span <= 0 || double.IsNaN(span) || double.IsInfinity(span)) return 1;
+        var raw = span / 100;
+        var power = Math.Pow(10, Math.Floor(Math.Log10(raw)));
+        var unit = raw / power;
+        var nice = unit < 1.5 ? 1 : unit < 3.5 ? 2 : unit < 7.5 ? 5 : 10;
+        return nice * power;
+    }
+
+    public static string Friendly(string tool)
+    {
+        if (string.IsNullOrEmpty(tool)) return tool;
+        var text = tool.Replace('_', ' ');
+        return char.ToUpperInvariant(text[0]) + text.Substring(1);
+    }
+}
+
+/// <summary>An input. On tool nodes <see cref="Path"/> says where in the arguments the value goes.</summary>
+public sealed class GraphInput
+{
+    [JsonProperty("name")] public string Name { get; set; } = "";
+    [JsonProperty("type")] public PortType Type { get; set; } = PortType.Any;
+    /// <summary>Tool nodes: where the value goes, e.g. data[0].locationLine.p0 or elementIds.</summary>
+    [JsonProperty("path", NullValueHandling = NullValueHandling.Ignore)] public string? Path { get; set; }
+    /// <summary>Used when nothing is wired in.</summary>
+    [JsonProperty("value", NullValueHandling = NullValueHandling.Ignore)] public JToken? Value { get; set; }
+}
+
+public sealed class GraphWire
+{
+    [JsonProperty("from")] public string From { get; set; } = "";
+    [JsonProperty("fromPort")] public string FromPort { get; set; } = "";
+    [JsonProperty("to")] public string To { get; set; } = "";
+    [JsonProperty("toPort")] public string ToPort { get; set; } = "";
+}

@@ -62,6 +62,26 @@ public static class IconFactory
         dc.DrawGeometry(null, Stroke(brush, 2.6), pulse);
     });
 
+    /// <summary>Node graph: two nodes on the left wired into one on the right.</summary>
+    public static BitmapSource CreateCanvasIcon(int size) => Render(size, dc =>
+    {
+        var brush = Gradient(Blue, Teal);
+        var pen = Stroke(brush, 2.4);
+        dc.DrawRoundedRectangle(null, pen, new Rect(3, 4.5, 9, 7), 2, 2);
+        dc.DrawRoundedRectangle(null, pen, new Rect(3, 20.5, 9, 7), 2, 2);
+        dc.DrawRoundedRectangle(null, pen, new Rect(20, 11.5, 9, 9), 2, 2);
+        var wires = new StreamGeometry();
+        using (var c = wires.Open())
+        {
+            c.BeginFigure(new Point(12, 8), false, false);
+            c.BezierTo(new Point(17, 8), new Point(15, 16), new Point(20, 16), true, true);
+            c.BeginFigure(new Point(12, 24), false, false);
+            c.BezierTo(new Point(17, 24), new Point(15, 16), new Point(20, 16), true, true);
+        }
+        wires.Freeze();
+        dc.DrawGeometry(null, Stroke(brush, 2.2), wires);
+    });
+
     /// <summary>Two sliders.</summary>
     public static BitmapSource CreateSettingsIcon(int size) => Render(size, dc =>
     {
