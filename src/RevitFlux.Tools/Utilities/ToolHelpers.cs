@@ -11,6 +11,13 @@ namespace RevitFlux.Tools.Utilities;
 /// </summary>
 public static class ToolHelpers
 {
+    private static readonly Newtonsoft.Json.JsonSerializer NoNullSerializer =
+        Newtonsoft.Json.JsonSerializer.Create(new Newtonsoft.Json.JsonSerializerSettings { NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore });
+
+    /// <summary>A successful result without null fields: they cost tokens and say nothing.</summary>
+    public static CortexResult<object> OkLean(object data) =>
+        CortexResult<object>.Ok(data is JToken t ? t : JToken.FromObject(data, NoNullSerializer));
+
     /// <summary>
     /// Retrieves the active Revit Document from the session store.
     /// Returns null if no document is open.

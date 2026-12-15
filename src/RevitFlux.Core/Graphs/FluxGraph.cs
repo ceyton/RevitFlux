@@ -10,7 +10,7 @@ namespace RevitFlux.Core.Graphs;
 
 /// <summary>What a node is. Tool nodes run a RevitFlux tool; the others compute values.</summary>
 [JsonConverter(typeof(StringEnumConverter), true)]
-public enum NodeKind { Tool, Number, Toggle, Text, Point, Series, Range, Expression, Watch, Item, Elements }
+public enum NodeKind { Tool, Number, Toggle, Text, Point, Series, Range, Expression, Watch, Item, Elements, Gate, Dispatch }
 
 /// <summary>The kind of value a port carries. A list arriving at a single-value port runs the node once per item.</summary>
 [JsonConverter(typeof(StringEnumConverter), true)]
@@ -118,8 +118,26 @@ public sealed class FluxGraph
             }
             node.EnsurePorts();
         }
-        Wires.RemoveAll(w => Node(w.From) is not GraphNode a || Node(w.To) is not GraphNode b
-                             || !a.OutputNames().Contains(w.FromPort) || b.FindInput(w.ToPort) == null);
+        DroppedWires.Clear();
+        Wires.RemoveAll(w =>
+        {
+            var why = WireProblem(w);
+            if (why != null) DroppedWires.Add($"wire {w.From}.{w.FromPort} -> {w.To}.{w.ToPort} dropped: {why}");
+            return why != null;
+        });
+    }
+
+    /// <summary>Wires the last load left out, with the reason, so a caller can say so.</summary>
+    [JsonIgnore] public List<string> DroppedWires { get; } = new List<string>();
+
+    private string? WireProblem(GraphWire w)
+    {
+        if (Node(w.From) is not GraphNode a) return $"no node '{w.From}'";
+        if (Node(w.To) is not GraphNode b) return $"no node '{w.To}'";
+        if (!a.OutputNames().Contains(w.FromPort))
+            return a.OutputNames().Count == 0 ? $"{a.Kind.ToString().ToLowerInvariant()} has no outputs" : $"outputs are {string.Join(", ", a.OutputNames())}";
+        if (b.FindInput(w.ToPort) == null) return $"inputs are {string.Join(", ", b.Inputs.Select(i => i.Name))}";
+        return null;
     }
 }
 
@@ -172,6 +190,7 @@ public sealed class GraphNode
         NodeKind.Series or NodeKind.Range => new[] { "list" },
         NodeKind.Expression => new[] { "result" },
         NodeKind.Item => new[] { "item" },
+        NodeKind.Dispatch => new[] { "yes", "no" },
         _ => new[] { "value" }
     };
 
@@ -211,6 +230,17 @@ public sealed class GraphNode
                 Fixed(("list", PortType.Any, 0), ("index", PortType.Integer, 0));
                 if (FindInput("list")!.Value?.Type == JTokenType.Integer && FindInput("list")!.Value!.Value<long>() == 0)
                     FindInput("list")!.Value = new JArray();
+                break;
+            case NodeKind.Gate:
+                Fixed(("value", PortType.Any, 0), ("when", PortType.Bool, 1));
+                break;
+            case NodeKind.Dispatch:
+                Fixed(("list", PortType.Any, 0), ("pattern", PortType.Any, 1));
+                // Defaults read as an empty list and true, not as the numbers 0.0 and 1.0.
+                if (FindInput("list")!.Value is JValue { Type: JTokenType.Integer or JTokenType.Float } list && list.Value<double>() == 0)
+                    FindInput("list")!.Value = new JArray();
+                if (FindInput("pattern")!.Value is JValue { Type: JTokenType.Integer or JTokenType.Float } pattern && pattern.Value<double>() == 1)
+                    FindInput("pattern")!.Value = true;
                 break;
             case NodeKind.Watch:
                 Fixed(("value", PortType.Any, 0));

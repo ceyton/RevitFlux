@@ -13,10 +13,11 @@ public static class GraphTools
         RevitConnectionManager revit,
         [Description("history | create | save | edit | nodes | run | list | get | show | bake | delete")] string action = "list",
         [Description("Graph name")] string? name = null,
+        [Description("create: what the graph does (find_tools searches it)")] string? description = null,
         [Description("create: history call ids (default: the latest task)")] int[]? calls = null,
         [Description("history/create: task number")] int? task = null,
         [Description("create/save: JSON [{call or node, input, name?, min?, max?, step?}]: a slider (toggle, text, point) per input")] string? expose = null,
-        [Description("save: JSON {name, nodes:[{id, kind: tool|number|toggle|text|point|series|range|expression|item|elements|watch, tool?, args?, reads?, ids?, name?, value?, min?, max?, step?, text?, x, y}], wires:[{from, fromPort, to, toPort}]}. Tool inputs come from args; outputs added|modified|result (reads: ids|result; elements: elements)")] string? graph = null,
+        [Description("save: JSON {name, nodes:[{id, kind: tool|number|toggle|text|point|series|range|expression|item|elements|gate|dispatch|watch, tool?, args?, reads?, ids?, name?, value?, min?, max?, step?, text?, x, y}], wires:[{from, fromPort, to, toPort}]}. Tool inputs come from args; outputs added|modified|result (reads: ids|result; elements: elements). gate {value, when}: passes value when true, else what follows does not run. dispatch {list, pattern}: yes|no")] string? graph = null,
         [Description("edit: JSON [{add:ref, entry|tool+args|kind...}, {wire:'ref.port', to:'ref.input'}, {unwire:'ref.input'}, {set:'ref.input'|'ref', value}, {remove:ref}]; ref = node id or a new name")] string? ops = null,
         [Description("nodes: search words")] string? query = null,
         [Description("run: JSON {parameterName: value}")] string? set = null,
@@ -27,6 +28,7 @@ public static class GraphTools
     {
         var p = new JObject { ["action"] = action };
         if (name != null) p["name"] = name;
+        if (description != null) p["description"] = description;
         if (calls != null) p["calls"] = new JArray(calls);
         if (task != null) p["task"] = task;
         if (expose != null) p["expose"] = JArray.Parse(expose);

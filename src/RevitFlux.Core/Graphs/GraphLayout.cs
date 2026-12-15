@@ -19,7 +19,7 @@ public static class GraphLayout
     {
         NodeKind.Tool => (320, 96 + 30 * Math.Max(1, node.Inputs.Count) + 22 * node.OutputNames().Count),
         NodeKind.Elements => (240, 140),
-        NodeKind.Point or NodeKind.Series or NodeKind.Range or NodeKind.Item => (240, 70 + 30 * node.Inputs.Count + 24),
+        NodeKind.Point or NodeKind.Series or NodeKind.Range or NodeKind.Item or NodeKind.Gate or NodeKind.Dispatch => (240, 70 + 30 * node.Inputs.Count + 24),
         NodeKind.Expression => (240, 110 + 30 * node.Inputs.Count),
         NodeKind.Watch => (240, 120),
         _ => (240, 100)

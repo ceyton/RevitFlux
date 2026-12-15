@@ -151,6 +151,8 @@ public static class NodeLibrary
         V(Lists, NodeKind.Range, "Range", "count values from one number to another", "", "PortNumber", "list divide domain");
         V(Lists, NodeKind.Expression, "Formula", "Math on inputs: a * 2 + b", "", "PortNumber", "expression math calculate");
         V(Lists, NodeKind.Item, "List item", "Pick one item by index (-1 is the last)", "", "PortAny", "index first last get");
+        V(Lists, NodeKind.Gate, "Gate (if)", "Passes a value only when a condition holds; else what follows does not run", "", "PortAny", "if condition when switch stop branch logic");
+        V(Lists, NodeKind.Dispatch, "Dispatch", "Splits a list in two by a true/false pattern (from a formula like a > 3000)", "", "PortAny", "split filter cull condition partition where logic");
         V(Lists, NodeKind.Watch, "Watch", "Shows what flows through a wire", "", "PortAny", "panel show preview inspect debug");
 
         // Find in Revit (read only)

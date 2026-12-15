@@ -260,6 +260,8 @@ public sealed class NodeView
         NodeKind.Watch => "",
         NodeKind.Item => "",
         NodeKind.Elements => "\uE8B0",
+        NodeKind.Gate => "\uE71C",
+        NodeKind.Dispatch => "\uE8AB",
         _ => ""
     };
 
@@ -366,7 +368,7 @@ public sealed class NodeView
                 break;
             default:
                 foreach (var input in Node.Inputs) _body.Children.Add(InputRow(input));
-                foreach (var output in Node.OutputNames()) _body.Children.Add(OutputRow(output, output == "list" ? "List" : output == "point" ? "Point" : output == "item" ? "Item" : output));
+                foreach (var output in Node.OutputNames()) _body.Children.Add(OutputRow(output, output == "list" ? "List" : output == "point" ? "Point" : output == "item" ? "Item" : output == "yes" ? "Yes" : output == "no" ? "No" : output == "value" ? "Value" : output));
                 break;
         }
     }
@@ -379,6 +381,8 @@ public sealed class NodeView
         NodeKind.Watch => "Shows a value",
         NodeKind.Point => "x, y, z in mm",
         NodeKind.Item => "One item of a list",
+        NodeKind.Gate => "Passes when the condition holds",
+        NodeKind.Dispatch => "Split by a true/false pattern",
         _ => ""
     };
 

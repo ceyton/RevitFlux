@@ -501,6 +501,31 @@ public sealed class GraphEvaluator
                 state.Message = ids.Count == 0 ? "Nothing picked" : null;
                 break;
             }
+            case NodeKind.Gate:
+            {
+                // An if: the value passes when the condition holds, else an empty list goes on,
+                // and a tool fed only an empty list does not run.
+                var when = Value("when");
+                if (when is JArray { Count: > 1 }) throw new ArgumentException("when needs one condition; use Dispatch to split a list");
+                var open = Truthy(when is JArray one ? one.FirstOrDefault() : when);
+                state.Outputs["value"] = open ? Value("value").DeepClone() : new JArray();
+                state.Message = open ? "Open: passes " + Preview(Value("value")) : "Closed: nothing passes";
+                break;
+            }
+            case NodeKind.Dispatch:
+            {
+                // Splits a list by a true/false pattern (repeated when shorter than the list).
+                var list = Value("list") as JArray ?? new JArray(Value("list"));
+                var pattern = Value("pattern") as JArray ?? new JArray(Value("pattern"));
+                if (pattern.Count == 0) throw new ArgumentException("The pattern is empty");
+                var yes = new JArray();
+                var no = new JArray();
+                for (var i = 0; i < list.Count; i++) (Truthy(pattern[i % pattern.Count]) ? yes : no).Add(list[i].DeepClone());
+                state.Outputs["yes"] = yes;
+                state.Outputs["no"] = no;
+                state.Message = $"{yes.Count} yes · {no.Count} no";
+                break;
+            }
             case NodeKind.Watch:
             {
                 var value = Value("value");
@@ -510,6 +535,19 @@ public sealed class GraphEvaluator
             }
         }
     }
+
+    /// <summary>True, 1, "true", "yes", any non-zero number, a non-empty text or list.</summary>
+    public static bool Truthy(JToken? value) => value switch
+    {
+        null => false,
+        JArray a => a.Count > 0,
+        JObject => true,
+        _ when value.Type == JTokenType.Null => false,
+        _ when value.Type == JTokenType.Boolean => value.Value<bool>(),
+        _ when value.Type is JTokenType.Integer or JTokenType.Float => value.Value<double>() != 0,
+        _ when value.Type == JTokenType.String => value.Value<string>()!.Trim().ToLowerInvariant() is var s && s.Length > 0 && s is not ("false" or "0" or "no" or "off"),
+        _ => true
+    };
 
     private static int Count(double value)
     {

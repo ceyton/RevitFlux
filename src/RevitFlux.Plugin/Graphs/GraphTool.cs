@@ -162,6 +162,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
             node.Inputs = ArgPaths.Inputs(node.Args!, out _);
         var problems = graph.Nodes.Where(n => n.Kind == NodeKind.Tool && (string.IsNullOrEmpty(n.Tool) || !_router.HasTool(n.Tool!)))
             .Select(n => $"{n.Id}: unknown tool '{n.Tool}'").ToList();
+        problems.AddRange(graph.DroppedWires);
         problems.AddRange(Expose(graph, input["expose"] as JArray, null));
         try { GraphEvaluator.Order(graph); }
         catch (InvalidOperationException ex) { return Fail(ex.Message); }
@@ -349,6 +350,12 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         };
         if (run.Success && run.Added.Count > 0) result["addedIds"] = new JArray(run.Added.Take(detail ? 5000 : 10));
         if (run.Success && replaced > 0) result["replaced"] = replaced;
+        // What the Watch nodes show: the only way a value-only graph tells its result.
+        var watch = new JObject();
+        foreach (var node in graph.Nodes.Where(n => n.Kind == NodeKind.Watch).Take(20))
+            if (run.Nodes.TryGetValue(node.Id, out var state) && state.Message != null)
+                watch[string.IsNullOrWhiteSpace(node.Name) ? node.Id : node.Name!] = state.Message;
+        if (watch.Count > 0) result["watch"] = watch;
         if (!run.Success)
         {
             result["error"] = run.Error;

@@ -35,17 +35,25 @@ public static class ToolCatalog
         var hidden = Hidden(context).ToList();
         var words = query.ToLowerInvariant().Split(new[] { ' ', ',', '_' }, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0)
-            return string.Join(", ", hidden.Select(t => t.ProtocolTool.Name).OrderBy(n => n, StringComparer.Ordinal));
+        {
+            var names = string.Join(", ", hidden.Select(t => t.ProtocolTool.Name).OrderBy(n => n, StringComparer.Ordinal));
+            var saved = SavedGraphs.All();
+            return saved.Count == 0 ? names
+                : names + "\nsaved graphs (run with graph action=run): " + string.Join(", ", saved.Take(40).Select(g => g.Name)) + (saved.Count > 40 ? $" and {saved.Count - 40} more" : "");
+        }
 
         var hits = hidden
             .Select(t => (tool: t, score: Score(t.ProtocolTool, words)))
             .Where(x => x.score > 0)
             .OrderByDescending(x => x.score).ThenBy(x => x.tool.ProtocolTool.Name, StringComparer.Ordinal)
             .Take(5).ToList();
-        if (hits.Count == 0) return "No match. Try other keywords, or an empty query for all names.";
+        // Saved graphs are workflows someone already built: offered next to the tools.
+        var graphs = SavedGraphs.Search(words);
+        if (hits.Count == 0 && graphs.Count == 0) return "No match. Try other keywords, or an empty query for all names.";
 
-        var sb = new StringBuilder("! = required\n");
+        var sb = new StringBuilder(hits.Count > 0 ? "! = required\n" : "");
         foreach (var hit in hits) sb.Append(Signature(hit.tool.ProtocolTool)).Append('\n');
+        sb.Append(SavedGraphs.Lines(graphs));
         return sb.ToString();
     }
 
