@@ -15,7 +15,7 @@ The built-in standard **RevitFlux basics** is always there. To change it, save a
 | `learn` | Reads the naming of a well-kept model and writes a standard from it: sheet numbers, levels, grids, and view names per view type. Each pattern shows how many names already follow it, plus the outliers. `save: true` keeps it. |
 | `standards`, `get`, `save`, `delete` | Manage standards. `save` checks every rule first. |
 
-Each full `run` is recorded in the model's memory (see `project_notes`), so the next audit reports the change: "+12 since last audit".
+Each full `run` is recorded in the model's memory (see `project_notes`), so the next audit reports the change: "+12 since last audit". A model that was never saved has no lasting identity, so its notes and history last only until Revit closes.
 
 ## Rules
 

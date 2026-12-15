@@ -59,4 +59,17 @@ public class ProjectMemoryTests : IDisposable
         File.WriteAllText(Path.Combine(_folder, "k.json"), "{ not json");
         Assert.Empty(new ProjectMemory(_folder).Load("k").Notes);
     }
+
+    [Fact]
+    public void SessionKeys_StayInMemoryAndAreGoneWithTheSession()
+    {
+        var key = ProjectMemory.SessionPrefix + ProjectMemory.Key("unsaved:Project1", "Project1");
+        var memory = new ProjectMemory(_folder);
+        memory.Add(key, "Project1", "only for now");
+        memory.RecordAudit(key, "Project1", new AuditRecord { Standard = "s", Score = 90 });
+        Assert.Single(memory.Find(key, null));
+        Assert.Single(memory.Load(key).Audits);
+        Assert.False(Directory.Exists(_folder) && Directory.GetFiles(_folder).Length > 0);
+        Assert.Empty(new ProjectMemory(_folder).Load(key).Notes);
+    }
 }

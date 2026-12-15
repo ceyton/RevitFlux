@@ -25,13 +25,14 @@ public class ProjectNotesTool : ICortexTool
 
     public static ProjectMemory Memory { get; set; } = ProjectMemory.Default();
 
-    /// <summary>The memory key of a model: central GUID when workshared, else its path, else its title (unsaved).</summary>
+    /// <summary>The memory key of a model: central GUID when workshared, else its path. A model never saved
+    /// gets a session key (memory only): its title alone would join every new "Project1".</summary>
     public static string KeyOf(Document doc)
     {
         string identity;
         if (doc.IsWorkshared) identity = "central:" + doc.WorksharingCentralGUID;
         else if (!string.IsNullOrEmpty(doc.PathName)) identity = "path:" + doc.PathName.ToLowerInvariant();
-        else identity = "unsaved:" + doc.Title;
+        else return ProjectMemory.SessionPrefix + ProjectMemory.Key("unsaved:" + doc.Title, doc.Title);
         return ProjectMemory.Key(identity, doc.Title);
     }
 
@@ -67,6 +68,7 @@ public class ProjectNotesTool : ICortexTool
                     return ToolHelpers.OkLean(new
                     {
                         model = doc.Title,
+                        kept = ProjectMemory.IsSessionKey(key) ? "until Revit closes: the model is not saved" : null,
                         notes = notes.Take(limit).Select(n => new { id = n.Id, text = n.Text, tags = n.Tags, at = n.At.ToString("yyyy-MM-dd") }).ToList(),
                         notesOmitted = notes.Count > limit ? notes.Count - limit : (int?)null,
                         audits = audits.Count > 0 ? audits.Select(r => new { at = r.At.ToString("yyyy-MM-dd HH:mm"), standard = r.Standard, score = r.Score, findings = r.Findings }).ToList() : null,

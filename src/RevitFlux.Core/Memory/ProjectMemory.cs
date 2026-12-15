@@ -38,7 +38,9 @@ public sealed class ProjectMemoryData
 /// What the assistant learned about a model (conventions, decisions, where things are),
 /// stored per model in ~/.revitflux/projects/&lt;key&gt;.json. The add-in keys a workshared model by
 /// its central model's GUID (every local copy shares the memory) and any other model by its
-/// path. Small by design: at most 200 notes, 50 audits.
+/// path. A model that was never saved has no lasting identity (every new "Project1" has the same
+/// title), so its key starts with <see cref="SessionPrefix"/> and its memory lives only as long as
+/// this Revit session. Small by design: at most 200 notes, 50 audits.
 /// </summary>
 public sealed class ProjectMemory
 {
@@ -46,7 +48,14 @@ public sealed class ProjectMemory
     public const int MaxAudits = 50;
     public const int MaxNoteLength = 2000;
 
+    /// <summary>Keys starting with this are kept in memory only, never written to disk.</summary>
+    public const string SessionPrefix = "~";
+
+    private readonly Dictionary<string, ProjectMemoryData> _session = new Dictionary<string, ProjectMemoryData>();
+
     public ProjectMemory(string folder) => Folder = folder;
+
+    public static bool IsSessionKey(string key) => key.StartsWith(SessionPrefix, StringComparison.Ordinal);
 
     public string Folder { get; }
 
@@ -67,6 +76,8 @@ public sealed class ProjectMemory
 
     public ProjectMemoryData Load(string key)
     {
+        if (IsSessionKey(key))
+            lock (_session) return _session.TryGetValue(key, out var kept) ? kept : new ProjectMemoryData();
         var path = PathOf(key);
         if (!File.Exists(path)) return new ProjectMemoryData();
         try { return JsonConvert.DeserializeObject<ProjectMemoryData>(File.ReadAllText(path)) ?? new ProjectMemoryData(); }
@@ -75,6 +86,11 @@ public sealed class ProjectMemory
 
     public void Save(string key, ProjectMemoryData data)
     {
+        if (IsSessionKey(key))
+        {
+            lock (_session) _session[key] = data;
+            return;
+        }
         Directory.CreateDirectory(Folder);
         var path = PathOf(key);
         var temp = path + ".tmp";
