@@ -137,15 +137,19 @@ public class FilledRegionTypesTool : ICortexTool
             if (input["foregroundPattern"] is JToken fg)
             {
                 var id = GraphicsSpec.FillPattern(doc, fg);
+#if REVIT2024_OR_GREATER
                 if (id != ElementId.InvalidElementId && !type.IsValidForegroundPatternId(id))
                     return $"'{fg}' cannot be a foreground pattern";
+#endif
                 type.ForegroundPatternId = id;
             }
             if (input["backgroundPattern"] is JToken bg)
             {
                 var id = GraphicsSpec.FillPattern(doc, bg);
+#if REVIT2024_OR_GREATER
                 if (id != ElementId.InvalidElementId && !type.IsValidBackgroundPatternId(id))
                     return $"'{bg}' cannot be a background pattern";
+#endif
                 type.BackgroundPatternId = id;
             }
             if (GraphicsSpec.Col(input["foregroundColor"]) is Color fc) type.ForegroundPatternColor = fc;
