@@ -40,6 +40,15 @@ if (-not $isolated) {
     }
 }
 
+# .NET directly: Get-FileHash lives in a module that a PowerShell started from PowerShell 7
+# (inherited PSModulePath) may fail to load.
+function Get-Sha256($path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($path)
+    try { return [System.BitConverter]::ToString($sha.ComputeHash($stream)) }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
+
 function Restore-Part($target) {
     $backup = "$target.backup"
     if (-not (Test-Path $backup)) { return $false }
@@ -104,7 +113,7 @@ try {
         foreach ($f in Get-ChildItem $sources[$p.Name] -Recurse -File) {
             $rel = $f.FullName.Substring($sources[$p.Name].Length).TrimStart('\')
             $copy = Join-Path $p.Target $rel
-            if (-not (Test-Path $copy) -or (Get-FileHash $copy).Hash -ne (Get-FileHash $f.FullName).Hash) { throw "Copy of $rel does not match the build." }
+            if (-not (Test-Path $copy) -or (Get-Sha256 $copy) -ne (Get-Sha256 $f.FullName)) { throw "Copy of $rel does not match the build." }
         }
         $installed = (Get-Item (Join-Path $p.Target $checks[$p.Name])).VersionInfo.ProductVersion.Split('+')[0]
         if ($installed -ne $ExpectedVersion) { throw "Installed $($p.Name) is $installed, expected $ExpectedVersion." }
