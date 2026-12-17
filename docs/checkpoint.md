@@ -209,6 +209,76 @@ Not done in milestone 3:
 - Risk: predictions run one rolled-back trial per changed output, so a slider over hundreds
   of outputs makes Apply slow. Measure live.
 
+## Milestone 5, capability A: drawing packages by example (built and tested, not host-verified)
+
+- Core/Packages, host-free:
+  - `RoomShape`: outer loop and holes, simplified. Local frame along the longest wall. Kind
+    (rectangle, L, irregular, several loops, not enclosed). A validated point inside the
+    room. One `RoomWall` per side of at least 600 mm, with the exact direction an interior
+    elevation looks along.
+  - `RoomMatch`: compares a room with the example under the 8 frame maps. Turns count as
+    Same, mirrors as Mirrored. A map the room's size fits wins first. Size tolerance is
+    max(50 mm, 2%). Doors must be within 150 mm and 50 mm of width; fixtures within 300 mm,
+    by category. Neighbours only give a note. Maps each example wall to the candidate's wall.
+  - `SheetRuleLearner`: reads one reference sheet.
+    - Roles: plan, plus an elevation per wall, matched by view direction.
+    - Rows and columns, row alignment (spread measured), gaps (median), justification, and
+      the edges the block keeps to.
+    - Per role: scale, template, view type, name pattern ({Number}/{Name}) and crop margin.
+    - Sheet number: the room number if it holds one, else prefix plus the next free number.
+    - Sheet name, plus alternate scales.
+    - Every rule has evidence and a confidence and can be locked.
+    - Text notes, legends and images are listed as not repeated, and note text is never copied.
+    - Schedules on the sheet become no-go zones. Title-strip and revision zones can be given
+      (`noGo`); otherwise a low-confidence rule says they were not checked.
+  - `PackagePlanner`: one status per room, each with reasons:
+    - Reference: the room on the reference sheet.
+    - Protected: an issued or protected package.
+    - Unchanged: packaged before and nothing changed, so it is never duplicated.
+    - Review: a door or the boundary changed. `affected` lists the plan, the elevation of that
+      wall, and the sheet.
+    - Blocked: a missing template or title block, no floor plan of the level, or not enclosed.
+    - Exception: not like the example, with the differences named.
+    - AwaitingApproval: the room's variant (same or mirrored) is not approved yet.
+    - NeedsChoice: does not fit; offers an alternate scale or a split onto two sheets.
+    - Package: ready, laid out inside the safe area without overlaps. Numbers skip taken
+      ones, view names get "(2)" when taken, and each room has a digest.
+    `Summary` groups typical rooms and exceptions apart and lists what the sheet must show
+    that the API cannot prove.
+  - `PackageStore`: rules in `~/.revitflux/packages/<name>.rules.json`, and a per-model
+    ledger of made packages and protected rooms (AtomicFile; names validated, no paths).
+- Tools/Sheets: `DrawingPackageTool` (hidden tool `drawing_package`), `PackageMaker`.
+  - `learn` reads the sheet and its room (largest room of its plan unless one is given) and
+    measures crop margins.
+  - `approve` asks the architect in Revit (critical: still asks in Auto mode), after checking
+    that the room really is that variant.
+  - `apply` checks planDigest, goes through Authority and the confirmation, then builds each
+    room as one TransactionGroup:
+    - Plan: `ViewPlan.Create` with the reference's view type, cropped to the room outline
+      offset by the margin (falls back to its extents).
+    - Elevations: sections square to each wall, cut through the point inside the room, deep
+      enough to reach the wall.
+    - Scale, template, then the name.
+    - Sheet, viewports, regenerate, line up on the learned edge, regenerate, measure. A
+      viewport outside the safe area, in a no-go zone, or overlapping rolls back that room
+      only.
+    - The ledger records views, sheet, door fingerprints, wall map and boundary digest.
+  - `review` = plan limited to packaged rooms.
+  - PreviewPolicy: only apply writes (previews by default); every other action reads.
+- Server: `PackageTools.cs`, hidden; found through find_tools.
+- Acceptance fixture (DrawingPackageTests): 12 rooms (8 typical in four turns, 2 mirrored,
+  1 L-shaped, 1 protected), all 12 explained. Before approval: 8 + 2 awaiting. After both
+  variants are approved: 10 packages (A-502..A-511, 5 views each, inside the safe area, no
+  overlaps), 2 left alone. The mirrored room's elevations look at its own walls. Also
+  tested: a missing template blocks, an existing package is unchanged, a door change
+  reviews its wall, a deleted sheet is made again, a double-height room offers a scale or a
+  split, taken numbers are skipped, same plan same digest.
+- 859 tests on R24/R26 (from 834). sln R24/R26, Tools + Plugin R23 build; Tools R27 fails
+  only in BatchExportTool (known).
+- Not built: tags and dimensions in the new views (the reply says so); a canvas graph and
+  control panel for packages; the end-to-end test needs Revit (host steps 25-29). Elevation
+  markers are not made: references drawn with elevations get sections, with a note.
+
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
 1. `get_project_info`: filePath empty, not workshared, no elements beyond the template.
@@ -277,8 +347,24 @@ Not done in milestone 3:
 24. Assistant: `graph get` -> revision; move a node on the canvas and save: the same revision
    still edits; change a value and save: the old revision is refused, nothing changed.
 
+25. Seed the blank project: 4 bathrooms (one turned 90°, one mirrored, one L-shaped) with
+   doors and a WC; a reference sheet with the first one's plan (1:20) and four sections
+   (1:25) laid out in two rows. `drawing_package learn` -> 5 roles, sides N/E/S/W, rules with
+   evidence, the text note listed as not repeated.
+26. `plan` -> the reference room, 2 awaiting (same, mirrored), 1 exception (shape). Approve
+   both variants: the dialog shows in Revit (also in Auto mode); a room of the wrong variant
+   is refused without asking.
+27. `apply` dryRun -> boxes per view; apply with planDigest -> 2 sheets, 5 views each, crop
+   follows the room, elevations look at the right wall from inside (check the images with
+   export_view_image), viewports inside the title block, aligned as on the reference. One
+   undo per room.
+28. `plan` again -> both Unchanged, nothing made twice. Move a door of one: `review` -> plan,
+   that wall's elevation and the sheet. Issue a revision on one sheet -> Protected.
+29. Change the reference's template name -> Blocked with the missing template. Make one room
+   taller (6 m) -> NeedsChoice with a scale or split; apply the choice.
+
 ## Next concrete step
 
-Host-verify steps 8-24 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then milestone 5 (capabilities), or the M4 leftovers (Architect view,
-previews drawn in Revit).
+Host-verify steps 8-29 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then milestone 5 capabilities B (facade fin options) and C (monitors,
+explain visibility), then M6.

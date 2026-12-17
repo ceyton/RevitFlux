@@ -77,6 +77,7 @@ public static class PreviewPolicy
             ["audit_model"] = Actions(("fix", true)),
             ["graph"] = Actions(("delete", true)),
             ["tag_elements"] = Actions(("from_example", true)),
+            ["drawing_package"] = Actions(("apply", true)),
         };
 
     /// <summary>Actions of a write tool that only read: dryRun is meaningless and harmless there.</summary>
@@ -88,6 +89,8 @@ public static class PreviewPolicy
             ["manage_project_parameters"] = Set("list"),
             ["operate_element"] = Set("select", "selectionbox"),
             ["graph"] = Set("history", "get", "list", "show"),
+            // Only apply changes the model; the rest read it or keep rules on this computer.
+            ["drawing_package"] = Set("learn", "rules", "list", "lock", "unlock", "approve", "protect", "unprotect", "plan", "review", "delete"),
         };
 
     /// <summary>Default action when the arguments name none.</summary>
@@ -98,6 +101,7 @@ public static class PreviewPolicy
             ["audit_model"] = "run",
             ["families"] = "types",
             ["manage_project_parameters"] = "list",
+            ["drawing_package"] = "plan",
         };
 
     /// <summary>The action a call names, lower case; the tool's default when it names none.</summary>
