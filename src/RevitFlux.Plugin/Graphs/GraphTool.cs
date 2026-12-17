@@ -36,10 +36,14 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
     private readonly Dictionary<string, (string document, List<string> uniqueIds)> _lastRuns =
         new Dictionary<string, (string, List<string>)>(StringComparer.OrdinalIgnoreCase);
 
-    public GraphTool(CortexRouter router, GraphStore? store = null)
+    private readonly BindingStore _bindings;
+
+    public GraphTool(CortexRouter router, GraphStore? store = null, BindingStore? bindings = null)
     {
         _router = router;
         _store = store ?? new GraphStore();
+        // Bindings live next to the graphs, in their own folder: never inside a graph file.
+        _bindings = bindings ?? new BindingStore(System.IO.Path.Combine(_store.Folder, "bindings"));
     }
 
     public static IGraphCanvas? Canvas { get; set; }
@@ -65,17 +69,20 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
             return action switch
             {
                 "history" => History(input),
-                "create" => Create(input),
-                "save" => Save(input),
-                "edit" => Edit(input),
+                "create" => Create(input, session),
+                "save" => Save(input, session),
+                "edit" => Edit(input, session),
                 "nodes" => Nodes(input),
                 "get" => Get(input),
                 "list" => List(),
                 "run" => Run(input, session),
+                "preview" => Reconcile(input, session, apply: false),
+                "apply" => Reconcile(input, session, apply: true),
                 "bake" => Bake(input),
+                "keep" => Keep(input, session),
                 "show" => Show(input),
                 "delete" => Delete(input, session),
-                _ => Fail($"Unknown action '{action}'. Use history, create, save, edit, nodes, get, list, run, bake, show or delete.")
+                _ => Fail($"Unknown action '{action}'. Use history, create, save, edit, nodes, get, list, preview, apply, keep, run, bake, show or delete.")
             };
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException or Newtonsoft.Json.JsonException or System.IO.IOException)
@@ -106,7 +113,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         return CortexResult<object>.Ok(result);
     }
 
-    private CortexResult<object> Create(JObject input)
+    private CortexResult<object> Create(JObject input, CortexSession session)
     {
         IReadOnlyList<RecordedCall> calls;
         if (input["calls"] is JArray ids && ids.Count > 0)
@@ -125,6 +132,8 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         graph.Description = input["description"]?.Value<string>();
         var byCall = calls.OrderBy(c => c.Id).Select((c, i) => (c.Id, graph.Nodes[i].Id)).ToDictionary(p => p.Item1, p => p.Item2);
         var problems = Expose(graph, input["expose"] as JArray, byCall);
+        // Recorded calls hold this model's element ids.
+        if (ActiveModelKey(session) is string model) ModelGuard.Bind(graph, model);
         return Finish(graph, input, problems);
     }
 
@@ -154,7 +163,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         return problems;
     }
 
-    private CortexResult<object> Save(JObject input)
+    private CortexResult<object> Save(JObject input, CortexSession session)
     {
         if (input["graph"] is not JObject json) return Fail("save needs graph: {name, nodes, wires}");
         var graph = FluxGraph.FromJson(json.ToString());
@@ -168,11 +177,13 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         problems.AddRange(Expose(graph, input["expose"] as JArray, null));
         try { GraphEvaluator.Order(graph); }
         catch (InvalidOperationException ex) { return Fail(ex.Message); }
+        // Written now by the assistant, in this model: its ids are this model's.
+        if (graph.RecordedIn == null && ActiveModelKey(session) is string here) ModelGuard.Bind(graph, here);
         return Finish(graph, input, problems);
     }
 
     /// <summary>Small edits (add, wire, unwire, set, remove) to a saved graph, all or nothing.</summary>
-    private CortexResult<object> Edit(JObject input)
+    private CortexResult<object> Edit(JObject input, CortexSession session)
     {
         if (input["ops"] is not JArray ops || ops.Count == 0) return Fail("edit needs ops: [{add|wire|unwire|set|remove ...}]");
         var graph = Load(input, out var error);
@@ -183,10 +194,22 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
             if (string.IsNullOrWhiteSpace(name)) return Fail(error!);
             graph = new FluxGraph { Name = name!.Trim() };
         }
+        else if (input["graph"] == null)
+        {
+            // A patch is made against what the assistant read: a graph changed since then (on the
+            // canvas or by another call) is not patched blind.
+            var current = GraphRevision.Of(graph);
+            var expected = input["revision"]?.Value<string>();
+            if (expected == null)
+                return Fail($"edit needs revision: the graph's revision is {current}", "get, create, save and edit replies carry it.");
+            if (!string.Equals(expected, current, StringComparison.Ordinal))
+                return Fail($"The graph changed since revision {expected} (now {current}): nothing was changed.", "Read it again with action get, then patch.");
+        }
         var edited = GraphPatch.Apply(graph, ops, _router.HasTool, out var refs, out var problems);
         if (problems.Count > 0)
             return Fail("Nothing was changed: " + string.Join("; ", problems.Take(8)) + (problems.Count > 8 ? $" (+{problems.Count - 8} more)" : ""),
                 "action nodes lists library entries with their ports.");
+        BindNew(edited, session);
         var result = Finish(edited, input, new List<string>());
         if (result.Data is JObject o && refs.Count > 0) o["refs"] = JObject.FromObject(refs);
         return result;
@@ -290,6 +313,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         var doc = session.Store.Get<object>("activeDocument") as Document;
         if (doc == null) return Fail("No document open in Revit");
         if (doc.IsReadOnly) return Fail("The model is read-only");
+        if (CheckModel(graph, input, DocumentScope.IdentityOf(doc)) is string wrongModel) return Fail(wrongModel);
 
         var key = input["key"]?.Value<string>() ?? graph.Name;
         var replace = input["replace"]?.Value<bool?>() ?? true;
@@ -334,7 +358,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
                     replaced = DeleteExisting(doc, plan.Present, out var deleteError);
                     if (deleteError != null) throw new InvalidOperationException($"Replacing the last run failed: {deleteError}");
                 }
-                var evaluator = new GraphEvaluator((node, args) => RunNode(node, args, session, report, doc)) { Muted = muted };
+                var evaluator = new GraphEvaluator((node, args) => RunCall(node.Tool!, args, session, report, doc)) { Muted = muted };
                 run = evaluator.Run(graph);
             }
             catch (Exception ex)
@@ -423,6 +447,302 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         return CortexResult<object>.Ok(result);
     }
 
+    // ---------- Model binding ----------
+
+    private static string? ActiveModelKey(CortexSession session) =>
+        session.Store.Get<object>("activeDocument") is Document doc ? DocumentScope.IdentityOf(doc) : null;
+
+    /// <summary>A graph the assistant writes now, holding element ids, holds ids of the model it
+    /// works in. An older graph is never bound without bindModel.</summary>
+    private static void BindNew(FluxGraph graph, CortexSession session)
+    {
+        if (graph.LoadedFormat == 1 || graph.RecordedIn != null) return;
+        if (ActiveModelKey(session) is string model) ModelGuard.Bind(graph, model);
+    }
+
+    /// <summary>Why the graph must not run in this model, or null. bindModel:true binds a graph
+    /// that does not say where its ids came from (saved, when it is a saved graph).</summary>
+    private string? CheckModel(FluxGraph graph, JObject input, string modelKey)
+    {
+        var problem = ModelGuard.Problem(graph, modelKey);
+        if (problem == null) return null;
+        var unbound = graph.RecordedIn == null && graph.Nodes.All(n => n.Model == null || n.Model == modelKey);
+        if (!unbound || input["bindModel"]?.Value<bool?>() != true) return problem;
+        ModelGuard.Bind(graph, modelKey);
+        if (input["graph"] == null && _store.Exists(graph.Name)) _store.Save(graph);
+        return ModelGuard.Problem(graph, modelKey);
+    }
+
+    /// <summary>Lets go of what the graph made in this model: the elements stay as ordinary
+    /// elements, and the next apply makes new ones. Changes no element.</summary>
+    private CortexResult<object> Keep(JObject input, CortexSession session)
+    {
+        var graph = Load(input, out var error);
+        if (graph == null) return Fail(error!);
+        if (ActiveModelKey(session) is not string model) return Fail("No document open in Revit");
+        var file = _bindings.Load(graph.WorkflowId!);
+        if (!file.Models.TryGetValue(model, out var binding) || binding.Outputs.Count == 0)
+            return CortexResult<object>.Ok(new JObject { ["kept"] = 0 });
+        var kept = binding.Outputs.Sum(o => o.Elements.Count);
+        binding.Outputs.Clear();
+        binding.Version++;
+        _bindings.Save(file);
+        return CortexResult<object>.Ok(new JObject { ["kept"] = kept, ["bindingVersion"] = binding.Version });
+    }
+
+    private static List<long> IdsOf(Document doc, OutputRecord record) =>
+        record.Elements.Select(e => doc.GetElement(e.UniqueId)?.Id).Where(id => id != null).Select(id => IdOf(id!)).ToList();
+
+    private static Reading ReadMine(Document doc, OutputRecord record)
+    {
+        var reading = new Reading();
+        foreach (var e in record.Elements)
+            reading.Elements.Add(doc.GetElement(e.UniqueId) is Element element ? ElementFields.Read(element) : null);
+        return reading;
+    }
+
+    /// <summary>
+    /// What a changed call would give each element, from a trial run that is always rolled
+    /// back: no undo entry, no revision change, no question to the architect (declined). Null
+    /// when it cannot be told (the trial failed, or would need an approval).
+    /// </summary>
+    private List<Dictionary<string, JToken>>? Predict(Document doc, ProposedCall call, OutputRecord? record, CortexSession session)
+    {
+        if (doc.IsReadOnly || doc.IsModifiable) return null;
+        var wasPreview = session.InPreview;
+        var wasDeclining = session.DeclineConfirmations;
+        session.InPreview = true;
+        session.DeclineConfirmations = true;
+        try
+        {
+            using var scratch = CallReport.Scratch(out var report);
+            using var group = new TransactionGroup(doc, "RevitFlux: Predict");
+            group.Start();
+            try
+            {
+                var outcome = RunCall(call.Tool, call.Args, session, report, doc);
+                if (!outcome.Success) return null;
+                var ids = call.Creates ? outcome.Added : record == null ? outcome.Modified : IdsOf(doc, record);
+                var fields = new List<Dictionary<string, JToken>>();
+                foreach (var id in ids)
+                {
+                    if (doc.GetElement(ToId(id)) is not Element e) return null;
+                    fields.Add(ElementFields.Read(e, forPrediction: true));
+                }
+                return fields;
+            }
+            finally
+            {
+                if (group.HasStarted() && !group.HasEnded()) group.RollBack();
+            }
+        }
+        catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+        finally
+        {
+            session.InPreview = wasPreview;
+            session.DeclineConfirmations = wasDeclining;
+        }
+    }
+
+    /// <summary>
+    /// preview: what applying the graph would do to this model, field by field, against what the
+    /// workflow made here before (its binding). Writes nothing. apply: does it in one undo step:
+    /// unchanged outputs are left alone, changed fields are written in place, fields changed by
+    /// hand are kept, real conflicts wait for an answer (resolve). Outputs are bound to the
+    /// workflow's id and node ids, not to names.
+    /// </summary>
+    private CortexResult<object> Reconcile(JObject input, CortexSession session, bool apply)
+    {
+        var graph = Load(input, out var error);
+        if (graph == null) return Fail(error!);
+        var unknown = GraphBuilder.Apply(graph, input["set"] as JObject);
+        if (unknown.Count > 0)
+            return Fail($"Unknown parameters: {string.Join(", ", unknown)}. Parameters: {string.Join(", ", graph.Parameters.Select(p => p.Name))}");
+        var muted = new HashSet<string>((input["muted"] as JArray)?.Select(t => t.ToString()) ?? Enumerable.Empty<string>());
+        var doc = session.Store.Get<object>("activeDocument") as Document;
+        if (doc == null)
+        {
+            if (apply) return Fail("No document open in Revit");
+            var alone = LivePreview.Propose(graph, muted);
+            return CortexResult<object>.Ok(new JObject { ["graph"] = graph.Name, ["preview"] = true, ["proposal"] = alone.Summary() });
+        }
+        if (apply && doc.IsReadOnly) return Fail("The model is read-only");
+        var modelKey = DocumentScope.IdentityOf(doc);
+        if (CheckModel(graph, input, modelKey) is string wrongModel) return Fail(wrongModel);
+
+        var file = _bindings.Load(graph.WorkflowId!);
+        var binding = file.For(modelKey);
+        if (input["bindingVersion"]?.Value<int?>() is int seen && seen != binding.Version)
+            return Fail($"What this workflow made here changed since version {seen} (now {binding.Version}): nothing was changed.", "Preview again, then apply.");
+
+        var proposal = Reconciler.ProposeBound(graph, binding, r => IdsOf(doc, r), muted);
+        if (proposal.Blocked != null) return Fail(proposal.Blocked);
+        var off = new HashSet<string>(graph.Nodes.Where(n => muted.Contains(n.Id)).Select(n => n.Uid ?? n.Id));
+        var plan = Reconciler.Plan(proposal, binding, modelKey, r => ReadMine(doc, r), (call, record) => Predict(doc, call, record, session), off);
+        var answers = new List<string>();
+        foreach (var answer in (input["resolve"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
+        {
+            var key = answer["key"]?.Value<string>() ?? "";
+            if (!Enum.TryParse<ConflictChoice>(answer["choice"]?.Value<string>() ?? "", true, out var choice))
+            {
+                answers.Add($"{key}: choice is keepMine, adoptAsRule, applyProposed or detach");
+                continue;
+            }
+            if (!plan.Resolve(key, answer["field"]?.Value<string>(), choice, answer["element"]?.Value<int?>() ?? -1))
+                answers.Add($"{key}: no such output or conflict");
+        }
+        if (answers.Count > 0) return Fail("Nothing was changed: " + string.Join("; ", answers));
+
+        var result = new JObject
+        {
+            ["graph"] = graph.Name,
+            ["bindingVersion"] = binding.Version,
+            ["plan"] = plan.Summary()
+        };
+        if (!apply)
+        {
+            result["preview"] = true;
+            return CortexResult<object>.Ok(result);
+        }
+        if (plan.Unresolved.Any())
+        {
+            result["applied"] = false;
+            result["note"] = "Outputs edited by hand conflict with the graph: answer each with resolve [{key, field?, choice}], then apply again.";
+            return CortexResult<object>.Ok(result);
+        }
+        var remember = plan.Outputs.Any(o => o.Choice != null || o.Fields.Any(f => f.Choice != null || f.Outcome == FieldOutcome.Converged));
+        if (plan.Writes == 0 && !remember)
+        {
+            result["applied"] = true;
+            result["writes"] = 0;
+            return CortexResult<object>.Ok(result);
+        }
+
+        // Deleting what the workflow made: the canvas's own Apply has shown the plan; the
+        // assistant asks.
+        var fromCanvas = (input["key"]?.Value<string>() ?? "").StartsWith(CanvasToken, StringComparison.Ordinal);
+        var deletes = plan.Outputs.Where(o => o.Writes && o.Action is OutputAction.Remove or OutputAction.Recreate)
+            .Sum(o => o.Record?.Elements.Count ?? 0);
+        if (deletes > 0 && !fromCanvas && !session.RequestConfirmation($"replace or remove {deletes} element(s) '{graph.Name}' made", deletes,
+                "Applying the graph deletes outputs it no longer proposes in this form and makes them again."))
+            return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Cancelled: nothing changed");
+
+        var byCall = plan.Outputs.Where(o => o.Call != null).ToDictionary(o => o.Call!.NodeUid + "#" + o.Call.Index);
+        var made = new Dictionary<string, List<BoundElement>>(StringComparer.Ordinal);
+        var report = CallReport.Current;
+        var problems = new List<string>();
+        var written = 0;
+        GraphRun run;
+        using (var group = new TransactionGroup(doc, "RevitFlux: " + graph.Name))
+        {
+            group.Start();
+            session.InBatch = true;
+            try
+            {
+                GraphEvaluator? evaluator = null;
+                evaluator = new GraphEvaluator((node, args) =>
+                {
+                    var item = evaluator!.Current!;
+                    if (!byCall.TryGetValue((node.Uid ?? node.Id) + "#" + item.Index, out var output))
+                        return RunCall(node.Tool!, args, session, report, doc);
+                    return ApplyOutput(doc, output, args, session, report, made, problems, ref written);
+                }) { Muted = muted };
+                run = evaluator.Run(graph);
+                if (run.Success)
+                    foreach (var output in plan.Outputs.Where(o => o.Action == OutputAction.Remove && o.Writes))
+                    {
+                        DeleteExisting(doc, output.Record!.Elements.Select(e => e.UniqueId).ToList(), out var deleteError);
+                        if (deleteError != null) throw new InvalidOperationException("Removing an output failed: " + deleteError);
+                    }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException or ArgumentException)
+            {
+                run = new GraphRun { Success = false, Error = ex.Message };
+            }
+            finally
+            {
+                session.InBatch = false;
+                session.ApproveAll = false;
+                if (report != null) report.Tool = Name;
+            }
+            if (run.Success && problems.Count == 0) group.Assimilate();
+            else group.RollBack();
+        }
+        if (!run.Success || problems.Count > 0)
+        {
+            var why = run.Error ?? string.Join("; ", problems.Take(5));
+            return CortexResult<object>.Fail(CortexErrorCode.Unknown, $"Applying '{graph.Name}' failed and was rolled back: {why}");
+        }
+        Reconciler.Commit(binding, plan, made);
+        _bindings.Save(file);
+        result["applied"] = true;
+        result["writes"] = plan.Writes;
+        result["fieldsWritten"] = written;
+        result["bindingVersion"] = binding.Version;
+        result["toolCalls"] = run.ToolCalls;
+        return CortexResult<object>.Ok(result);
+    }
+
+    /// <summary>One planned output during apply: left alone, updated in place, or made (again).</summary>
+    private ToolOutcome ApplyOutput(Document doc, PlannedOutput output, JObject args, CortexSession session, CallReport? report,
+        Dictionary<string, List<BoundElement>> made, List<string> problems, ref int written)
+    {
+        var call = output.Call!;
+        var keep = output.Choice is ConflictChoice.KeepMine or ConflictChoice.Detach
+                   || output.Action is OutputAction.Unchanged or OutputAction.Detached
+                   || (output.Action == OutputAction.Missing && output.Choice != ConflictChoice.ApplyProposed)
+                   || (output.Action == OutputAction.Update && !output.Writes);
+        if (keep) return Existing(doc, output);
+        if (output.Action == OutputAction.Update)
+        {
+            var outcome = Existing(doc, output);
+            using var t = new Transaction(doc, "RevitFlux: update outputs");
+            t.Start();
+            foreach (var field in output.Fields.Where(f => f.Writes != null))
+            {
+                if (doc.GetElement(output.Record!.Elements[field.Element].UniqueId) is not Element e) { problems.Add($"{output.Key}: element gone"); continue; }
+                var why = ElementFields.Write(e, field.Field, field.Writes!);
+                if (why != null) problems.Add($"{output.Key} {field.Field}: {why}");
+                else { written++; outcome.Modified.Add(IdOf(e.Id)); }
+            }
+            if (t.Commit() != TransactionStatus.Committed) problems.Add($"{output.Key}: Revit did not take the changes");
+            return outcome;
+        }
+        // Create, Recreate, or Missing made again: replace this output only.
+        if (output.Record != null)
+        {
+            DeleteExisting(doc, output.Record.Elements.Select(e => e.UniqueId).ToList(), out var deleteError);
+            if (deleteError != null) return ToolOutcome.Fail($"Replacing {output.Key} failed: {deleteError}");
+        }
+        var result = RunCall(call.Tool, args, session, report, doc);
+        if (!result.Success) return result;
+        var ids = call.Creates ? result.Added : result.Modified;
+        var elements = new List<BoundElement>();
+        foreach (var id in ids)
+            if (doc.GetElement(ToId(id)) is Element e)
+                elements.Add(new BoundElement { UniqueId = e.UniqueId, Fields = ElementFields.Read(e) });
+        if (elements.Count > 0) made[output.Key] = elements;
+        return result;
+    }
+
+    /// <summary>An output left as it is: what is wired after it sees its existing elements.</summary>
+    private static ToolOutcome Existing(Document doc, PlannedOutput output)
+    {
+        var outcome = new ToolOutcome { Success = true };
+        if (output.Record != null && output.Call?.Creates == true) outcome.Added.AddRange(IdsOf(doc, output.Record));
+        return outcome;
+    }
+
+    private static long IdOf(ElementId id) =>
+#if REVIT2024_OR_GREATER
+        id.Value;
+#else
+        id.IntegerValue;
+#endif
+
     /// <summary>Deletes the previous outputs (with what depends on them, already approved) and
     /// returns how many of the outputs are actually gone. error is set when Revit refused.</summary>
     private static int DeleteExisting(Document doc, IReadOnlyList<string> uniqueIds, out string? error)
@@ -442,9 +762,8 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         new ElementId((int)id);
 #endif
 
-    private ToolOutcome RunNode(GraphNode node, JObject args, CortexSession session, CallReport? report, Document doc)
+    private ToolOutcome RunCall(string name, JObject args, CortexSession session, CallReport? report, Document doc)
     {
-        var name = node.Tool!;
         if (report != null) report.Tool = name;
 
         // The shared action path (same as a direct call and a batch call). A graph run applies:
@@ -501,7 +820,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
             if (inputs.Count > 0) o["inputs"] = inputs;
             return o;
         }));
-        var result = new JObject { ["name"] = graph.Name };
+        var result = new JObject { ["name"] = graph.Name, ["revision"] = GraphRevision.Of(graph) };
         if (parameters.Count > 0) result["parameters"] = parameters;
         result["nodes"] = nodes;
         return result;

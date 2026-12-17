@@ -145,6 +145,70 @@ Not done in milestone 3:
   ones: tags, dimensions), so "which plans show this wall" is not a path yet.
 - "Update keeps hand edits" is reported, not acted on: it belongs to milestone 4 (repeated runs).
 
+## Milestone 4: canvas you can trust (built and tested, not host-verified)
+
+- Stable identity: graphs are format 2. A `workflowId` and a per-node `uid` are given once and
+  never change with a rename, a move or input order. Copies and pastes get new uids. A format 1
+  file gets its ids once, is saved, and the original is kept as `.graph.json.v1`.
+- Live Preview (`Core/Graphs/LivePreview.cs`) evaluates a graph with no tool runner:
+  - Tool calls are recorded with their resolved arguments; creating calls give placeholder
+    ids (-1, -2) so what follows still resolves.
+  - Read results are cached by node uid, argument digest and model revision.
+  - `LivePreviewScheduler` computes off the canvas thread. A burst of edits computes the
+    first and the newest only; superseded results are dropped; the last proposal is marked
+    stale while a newer one computes.
+  - Canvas: Live is now a preview and never writes. Run became Apply. Keep lets go of the bindings.
+- Bindings (`Core/Graphs/WorkflowBinding.cs`):
+  - Stored apart from the graph in `graphs/bindings/<workflowId>.binding.json`, per model
+    identity key. The version goes up with each apply.
+  - Each output is keyed by node uid plus the elements the call was about. Otherwise it is
+    matched by identical arguments, then by position. Names are never used.
+  - `Reconciler.Plan` makes a field-level three-way compare:
+    - base = what the workflow last applied; mine = what the model holds; proposed = what
+      the graph gives now (predicted in a rolled-back trial).
+    - A field changed only by hand is kept; one changed only by the graph is written in
+      place; both changed differently is a conflict: keepMine | adoptAsRule | applyProposed | detach.
+  - Elements deleted by hand are Missing and are not made again.
+  - Removing or replacing an output edited by hand asks first.
+  - A node switched off keeps what it made.
+  - `ProposeBound` lets kept outputs stand in for placeholders, so what is wired after them
+    (a tag on a kept wall) also matches its own records.
+- graph tool:
+  - New actions:
+    - `preview` (plan, writes nothing).
+    - `apply` (one TransactionGroup; unchanged outputs untouched; Update writes fields through
+      `Plugin/Graphs/ElementFields` (type, location, rotation, editable instance parameters);
+      conflicts return applied:false until `resolve`; `bindingVersion` refuses a stale plan).
+    - `keep`.
+  - Predictions run with `session.DeclineConfirmations` (never ask) and `CallReport.Scratch`
+    (their changes are not the call's).
+  - find_tools now offers saved graphs as "preview, then apply".
+- Model guard (`ModelGuard`):
+  - A graph holding element ids (recorded calls, picks) runs only in the model they came
+    from. Recorded calls carry `Model`; picks carry it on the Elements node; graphs that mix
+    two models run nowhere.
+  - A legacy or unknown-origin graph is refused until `bindModel:true` binds it to the
+    current model on purpose.
+  - Applies to `run`, `preview` and `apply`.
+- Agent patches: `get`/`create`/`save`/`edit` replies carry `revision`; the layout and
+  description are not part of it. `edit` on a saved graph needs it and refuses a stale one;
+  nothing changes. An edit of the open graph is still one canvas undo step.
+- Tests: 834 pass on R24 and R26 (+23).
+  - Covered: 100 slider moves -> 2 previews, latest shown, zero writes, one apply call.
+  - Covered: rename + re-order + one hand edit -> zero writes, then only the genuine
+    conflict on a graph change; keepMine not asked again; adoptAsRule holds; detach leaves alone.
+  - Covered: a legacy graph refused in any model until bound, and still refused in another
+    model; migration keeps the original and stable ids.
+  - Speed: 500-call preview about 7 ms; bound plan about 44 ms.
+- Builds: sln R24/R26, Tools+Plugin R23 and Plugin R27 all build.
+- Not built:
+  - Architect view versus Graph view.
+  - Previews drawn in Revit (DirectContext3D).
+  - Per-port fan-out limits beyond the 500-call cap.
+  - Moving the older `run` action onto bindings: it stays for the assistant with its replace confirmation.
+- Risk: predictions run one rolled-back trial per changed output, so a slider over hundreds
+  of outputs makes Apply slow. Measure live.
+
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
 1. `get_project_info`: filePath empty, not workshared, no elements beyond the template.
@@ -197,8 +261,24 @@ Not done in milestone 3:
    nothing renamed. `set_element_parameters` with `ifRevision` from the last reply runs; after
    moving a wall by hand the same call is refused with the new revision. A dry run does not
    move the revision (`document state` before/after).
+20. Canvas: record a wall, Add to canvas, expose height. Turn Live on and drag the slider
+   for a while -> the toast says "Preview", the undo list and the wall count do not change.
+   Apply -> one undo step, 1 made. Apply again -> "Nothing to change".
+21. Change the slider, Apply -> "updated in place": same element id, new height. Set Comments
+   on the wall by hand, change the slider, Apply -> height written, Comments kept. Then set
+   the height by hand AND change the slider -> the conflict dialog shows height only. Keep
+   mine -> not asked again until the slider moves.
+22. Rename the graph, save, Apply -> nothing to change (binding by workflowId). Delete the
+   wall by hand, Apply -> nothing made again. Keep -> next Apply makes a new wall.
+23. Copy a format 1 `.graph.json` holding element ids into ~/.revitflux/graphs: `graph get`
+   upgrades it (a `.v1` copy next to it), `graph apply` is refused ("older graph"),
+   `bindModel:true` runs it here. Save the project as a second name or open another blank
+   project -> refused there.
+24. Assistant: `graph get` -> revision; move a node on the canvas and save: the same revision
+   still edits; change a value and save: the old revision is refused, nothing changed.
 
 ## Next concrete step
 
-Host-verify steps 8-19 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then milestone 4 (Live as preview, repeated runs that keep hand edits).
+Host-verify steps 8-24 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then milestone 5 (capabilities), or the M4 leftovers (Architect view,
+previews drawn in Revit).

@@ -245,12 +245,14 @@ public class CortexRouter
                 var callArgs = calls[index]["params"] as JObject ?? new JObject();
                 callArgs.Remove("waitSeconds");
                 callArgs.Remove("dryRun");
-                History.Add(new Core.Graphs.RecordedCall(name, callArgs, at, added, null, null, detail.Document));
+                History.Add(new Core.Graphs.RecordedCall(name, callArgs, at, added, null, null, detail.Document) { Model = ModelOf() });
             }
             return;
         }
-        History.Add(new Core.Graphs.RecordedCall(toolName, args, at, detail.Added, detail.Modified, item.Summary, detail.Document));
+        History.Add(new Core.Graphs.RecordedCall(toolName, args, at, detail.Added, detail.Modified, item.Summary, detail.Document) { Model = ModelOf() });
     }
+
+    private string? ModelOf() => string.IsNullOrEmpty(_session.ModelIdentity) ? null : _session.ModelIdentity;
 
     /// <summary>The body of a batch reply: its data on success, its error context on failure.</summary>
     internal static JToken? BatchReply(CortexResult<object> result)

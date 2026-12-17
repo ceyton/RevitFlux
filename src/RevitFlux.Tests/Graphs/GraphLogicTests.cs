@@ -149,7 +149,7 @@ public class GraphLogicTests
             Assert.Empty(SavedGraphs.Search(new[] { "fins", "rebar" }, folder));
             Assert.Single(SavedGraphs.Search(new[] { "walls", "spacings" }, folder));
             var line = SavedGraphs.Lines(all);
-            Assert.Contains("graph action=run name='Facade fins' set={spacing=600 [200..2000], mirror=false}", line);
+            Assert.Contains("graph action=apply name='Facade fins' set={spacing=600 [200..2000], mirror=false}", line);
         }
         finally { Directory.Delete(folder, true); }
     }

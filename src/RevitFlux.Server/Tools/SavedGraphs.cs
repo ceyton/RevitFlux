@@ -91,7 +91,7 @@ public static class SavedGraphs
         {
             sb.Append("saved graph '").Append(g.Name).Append('\'');
             if (!string.IsNullOrWhiteSpace(g.Description)) sb.Append(": ").Append(g.Description!.Length > 120 ? g.Description.Substring(0, 117) + "..." : g.Description);
-            sb.Append(" | run: graph action=run name='").Append(g.Name).Append('\'');
+            sb.Append(" | preview, then apply: graph action=apply name='").Append(g.Name).Append('\'');
             if (g.Parameters.Count > 0) sb.Append(" set={").Append(string.Join(", ", g.Parameters.Take(8))).Append(g.Parameters.Count > 8 ? $", +{g.Parameters.Count - 8} more" : "").Append('}');
             sb.Append('\n');
         }

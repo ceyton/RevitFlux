@@ -25,6 +25,8 @@ public sealed class PickResult
     public List<long> Ids { get; } = new List<long>();
     public string Summary { get; set; } = "";
     public double[]? Point { get; set; }
+    /// <summary>The identity key of the model the elements were picked in.</summary>
+    public string? Model { get; set; }
     public string? Error { get; set; }
     public bool Cancelled { get; set; }
 
@@ -82,7 +84,7 @@ internal sealed class PickHandler : IExternalEventHandler
         var uiDoc = app.ActiveUIDocument;
         if (uiDoc == null) return PickResult.Fail("No model is open in Revit.");
         var doc = uiDoc.Document;
-        var result = new PickResult();
+        var result = new PickResult { Model = Threading.DocumentScope.IdentityOf(doc) };
         switch (mode)
         {
             case PickMode.Selection:

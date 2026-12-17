@@ -53,9 +53,34 @@ public sealed class GraphStore
             if (match == null) return null;
             path = match.Path;
         }
-        var graph = FluxGraph.FromJson(File.ReadAllText(path, Encoding.UTF8));
+        var text = File.ReadAllText(path, Encoding.UTF8);
+        var graph = FluxGraph.FromJson(text);
+        if (graph.LoadedFormat < FluxGraph.Version) Migrate(path, text, graph);
         return graph;
     }
+
+    /// <summary>
+    /// An older graph gets its stable ids once and is saved, so the ids stay the same on every
+    /// later load. The original file is kept next to it (".v1") and never overwritten; when the
+    /// new file cannot be written the graph still opens, and the note says so.
+    /// </summary>
+    private void Migrate(string path, string original, FluxGraph graph)
+    {
+        try
+        {
+            var backup = path + ".v" + graph.LoadedFormat;
+            if (!File.Exists(backup)) File.WriteAllText(backup, original, new UTF8Encoding(false));
+            Storage.AtomicFile.WriteText(path, graph.ToJson());
+            MigrationNote = $"Upgraded '{graph.Name}' from format {graph.LoadedFormat}; the original is kept as {Path.GetFileName(backup)}.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MigrationNote = $"'{graph.Name}' is an older graph and could not be upgraded on disk ({ex.Message}): its ids change on every load until it is saved.";
+        }
+    }
+
+    /// <summary>What the last load did to an older file, or null.</summary>
+    public string? MigrationNote { get; private set; }
 
     /// <summary>Saves under the graph's name; returns the file path.</summary>
     public string Save(FluxGraph graph)

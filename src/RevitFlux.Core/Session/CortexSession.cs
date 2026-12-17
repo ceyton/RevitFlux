@@ -176,6 +176,9 @@ public class CortexSession
     public long BumpModelRevision() => Interlocked.Increment(ref _modelRevision);
 
     /// <summary>True while a preview runs (its changes are rolled back): the revision stays.</summary>
+    /// <summary>A trial run (a predicted graph output) is going on: confirmations are declined, never shown.</summary>
+    public bool DeclineConfirmations { get; set; }
+
     public bool InPreview { get => Volatile.Read(ref _inPreview) != 0; set => Volatile.Write(ref _inPreview, value ? 1 : 0); }
     private int _inPreview;
 
@@ -234,6 +237,8 @@ public class CortexSession
     {
         if (elementCount <= 0) return true;
         if (IsExecutionAbandoned?.Invoke() == true) return false;
+        // A trial run that is rolled back never asks the architect anything: it is declined.
+        if (DeclineConfirmations) return false;
         var what = $"{action} ({elementCount})";
         // An answer counts only for the model it was asked about.
         var askedIn = DocumentToken;

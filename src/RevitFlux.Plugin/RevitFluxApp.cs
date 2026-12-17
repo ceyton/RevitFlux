@@ -309,18 +309,17 @@ public class RevitFluxApp : IExternalApplication
                 done(Graphs.PickResult.Fail("Revit is busy. Finish what is going on there and try again."));
         }
 
-        public Newtonsoft.Json.Linq.JObject Run(Core.Graphs.FluxGraph graph, string key, bool replace,
-            System.Collections.Generic.IReadOnlyCollection<string> muted)
+        public Newtonsoft.Json.Linq.JObject Apply(Core.Graphs.FluxGraph graph, string key,
+            System.Collections.Generic.IReadOnlyCollection<string> muted, Newtonsoft.Json.Linq.JArray? resolve)
         {
             var input = new Newtonsoft.Json.Linq.JObject
             {
-                ["action"] = "run",
+                ["action"] = "apply",
                 ["graph"] = Newtonsoft.Json.Linq.JObject.FromObject(graph),
                 ["key"] = key,
-                ["replace"] = replace,
-                ["detail"] = true,
                 ["muted"] = new Newtonsoft.Json.Linq.JArray(muted)
             };
+            if (resolve != null) input["resolve"] = resolve;
             var result = _app._router!.Route("graph", input);
             if (result.Success)
                 return result.Data as Newtonsoft.Json.Linq.JObject
@@ -333,7 +332,11 @@ public class RevitFluxApp : IExternalApplication
             };
         }
 
-        public void Bake(string key) => _app._router!.Route("graph", new Newtonsoft.Json.Linq.JObject { ["action"] = "bake", ["key"] = key });
+        public void Keep(Core.Graphs.FluxGraph graph) => _app._router!.Route("graph", new Newtonsoft.Json.Linq.JObject
+        {
+            ["action"] = "keep",
+            ["graph"] = Newtonsoft.Json.Linq.JObject.FromObject(graph)
+        });
 
         public void Select(System.Collections.Generic.IReadOnlyList<long> ids, Action<string> done)
         {

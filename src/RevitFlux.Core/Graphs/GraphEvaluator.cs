@@ -21,6 +21,19 @@ public sealed class ToolOutcome
     public static ToolOutcome Fail(string error) => new ToolOutcome { Success = false, Error = error };
 }
 
+/// <summary>
+/// Which call of a tool node is running: its index among the items, and the elements this
+/// item is about (an element id that came in per item). A run binds what the call made to the
+/// node and these elements, so re-ordering the items never swaps outputs.
+/// </summary>
+public sealed class ItemContext
+{
+    public GraphNode Node { get; set; } = new GraphNode();
+    public int Index { get; set; }
+    public int Count { get; set; }
+    public List<long> ElementRefs { get; } = new List<long>();
+}
+
 /// <summary>The state of one node after a run.</summary>
 public sealed class NodeState
 {
@@ -66,6 +79,9 @@ public sealed class GraphEvaluator
     private readonly ToolRunner _runner;
 
     public GraphEvaluator(ToolRunner runner) => _runner = runner;
+
+    /// <summary>The call being made now (set right before the runner is called).</summary>
+    public ItemContext? Current { get; private set; }
 
     /// <summary>Tool nodes to leave out (the canvas can mute a node). Values still flow through.</summary>
     public ISet<string> Muted { get; set; } = new HashSet<string>();
@@ -266,7 +282,15 @@ public sealed class GraphEvaluator
                 ArgPaths.Set(args, input.Path!, Coerce(v, input.Type));
             }
             run.ToolCalls++;
+            var context = new ItemContext { Node = node, Index = i, Count = count };
+            foreach (var (input, value, perItem) in values)
+            {
+                if (!perItem || input.Type is not (PortType.Integer or PortType.Ids)) continue;
+                if (Item((JArray)value!, i) is JValue { Type: JTokenType.Integer } v) context.ElementRefs.Add(v.Value<long>());
+            }
+            Current = context;
             var outcome = _runner(node, args);
+            Current = null;
             state.Runs++;
             if (!outcome.Success)
             {

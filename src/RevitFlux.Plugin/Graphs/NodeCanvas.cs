@@ -382,6 +382,7 @@ public sealed class NodeCanvas : Grid
             if (node == null) continue;
             var copy = Newtonsoft.Json.JsonConvert.DeserializeObject<GraphNode>(Newtonsoft.Json.JsonConvert.SerializeObject(node))!;
             copy.Id = "";
+            copy.Uid = null; // a copy is a new node: it owns nothing the original made
             copy.X += offset;
             copy.Y += offset;
             if (copy.IsParameter && copy.Name != null) copy.Name = GraphBuilder.UniqueName(Graph, copy.Name);
@@ -1545,6 +1546,7 @@ public sealed class NodeCanvas : Grid
         {
             var old = node.Id;
             node.Id = "";
+            node.Uid = null; // a pasted node is new: it owns nothing the original made
             node.X = Math.Round(node.X + dx);
             node.Y = Math.Round(node.Y + dy);
             if (node.IsParameter && node.Name != null) node.Name = GraphBuilder.UniqueName(Graph, node.Name);

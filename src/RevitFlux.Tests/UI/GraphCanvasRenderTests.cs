@@ -20,8 +20,8 @@ public class GraphCanvasRenderTests
         public CallHistory History { get; } = new CallHistory();
         public GraphStore Store { get; } = new GraphStore(Path.Combine(Path.GetTempPath(), "rf-canvas-" + Guid.NewGuid().ToString("N")));
         public IReadOnlyList<string> ToolNames() => new[] { "create_line_based_element", "set_element_parameters", "tag_elements" };
-        public JObject Run(FluxGraph graph, string key, bool replace, IReadOnlyCollection<string> muted) => new JObject { ["success"] = true };
-        public void Bake(string key) { }
+        public JObject Apply(FluxGraph graph, string key, IReadOnlyCollection<string> muted, JArray? resolve) => new JObject { ["applied"] = true, ["writes"] = 0 };
+        public void Keep(FluxGraph graph) { }
         public void Select(IReadOnlyList<long> ids, Action<string> done) => done("Selected");
         public IReadOnlyList<string> ReadToolNames() => new[] { "get_project_info" };
         public void Pick(PickMode mode, Action<PickResult> done)

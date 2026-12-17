@@ -538,20 +538,20 @@
                                 </StackPanel>
                             </Button>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="0,0,6,0" VerticalAlignment="Center"
-                                        ToolTip="Live: every change runs the graph again and replaces what the last run made">
+                                        ToolTip="Live preview: every change shows what Apply would do. Nothing is written to the model">
                                 <TextBlock Text="Live" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}"/>
                                 <CheckBox x:Name="LiveSwitch" Style="{DynamicResource Switch}" Checked="OnLiveChanged" Unchecked="OnLiveChanged"
                                           AutomationProperties.Name="Live"/>
                             </StackPanel>
                             <Button x:Name="BakeButton" Grid.Column="3" Style="{StaticResource IconButton}" Content="&#xE718;" Click="OnBake" Margin="0,0,6,0"
                                     AutomationProperties.Name="Keep"
-                                    ToolTip="Keep what the last run made. The next run adds new elements instead of replacing them."/>
-                            <Button x:Name="RunButton" Grid.Column="4" Style="{StaticResource BlueButton}" Click="OnRun" AutomationProperties.Name="Run"
-                                    ToolTip="Run the graph in Revit as one undo step (Ctrl+Enter)">
+                                    ToolTip="Keep what the graph made as ordinary elements. The next Apply makes new ones."/>
+                            <Button x:Name="RunButton" Grid.Column="4" Style="{StaticResource BlueButton}" Click="OnRun" AutomationProperties.Name="Apply"
+                                    ToolTip="Apply the graph to the model as one undo step: only what changed is written; your edits are kept (Ctrl+Enter)">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock x:Name="RunGlyph" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE768;" FontSize="11" Margin="0,0,6,0"
                                                VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="RunText" Text="Run"/>
+                                    <TextBlock x:Name="RunText" Text="Apply"/>
                                 </StackPanel>
                             </Button>
                         </Grid>

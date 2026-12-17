@@ -23,6 +23,9 @@ public static class GraphBuilder
     }
 
     /// <summary>Adds calls to a graph, starting at (x, y); returns the new nodes.</summary>
+    /// <summary>The model key of a graph holding ids recorded in more than one model.</summary>
+    public const string MixedModels = "mixed:several models";
+
     public static List<GraphNode> AddCalls(FluxGraph graph, IEnumerable<RecordedCall> calls, double x, double y)
     {
         var made = new List<(GraphNode node, RecordedCall call)>();
@@ -44,6 +47,13 @@ public static class GraphBuilder
             made.Add((node, call));
         }
         PlaceItems(graph, made.Select(m => m.node));
+        // Recorded ids belong to the model the calls ran in; calls from two models mixed in one
+        // graph hold ids that are right in neither, so such a graph runs nowhere.
+        foreach (var model in made.Select(m => m.call.Model).Where(m => m != null).Distinct())
+        {
+            if (graph.RecordedIn == null) graph.RecordedIn = model;
+            else if (graph.RecordedIn != model) graph.RecordedIn = MixedModels;
+        }
         return made.Select(m => m.node).ToList();
     }
 

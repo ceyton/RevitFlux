@@ -168,17 +168,21 @@ public class GraphPatchTests
     }
 
     [Fact]
-    public void Live_IsRefused_ForMovesOfExistingElements_Only()
+    public void LivePreview_OfAMoveOfExistingElements_ProposesOneCall_RunsNone()
     {
         var graph = new FluxGraph { Name = "g" };
         var pick = graph.Add(NodeLibrary.Entries.First(e => e.Title == "Pick elements").Make());
+        pick.Ids = new List<long> { 41, 42 };
         var move = graph.Add(NodeLibrary.Entries.First(e => e.Title == "Move").Make());
         graph.Connect(pick.Id, "elements", move.Id, "elementIds");
-        Assert.Equal("Move", RevitFlux.Plugin.Graphs.GraphCanvasWindow.MovesExisting(graph));
-
-        var wall = graph.Add(NodeLibrary.Entries.First(e => e.Title == "Wall").Make());
-        graph.Connect(wall.Id, "added", move.Id, "elementIds");
-        Assert.Null(RevitFlux.Plugin.Graphs.GraphCanvasWindow.MovesExisting(graph));
+        // Preview has no tool runner: a hundred previews move nothing (the old Live run moved
+        // the elements again on every change).
+        for (var i = 0; i < 100; i++)
+        {
+            var p = LivePreview.Propose(graph);
+            Assert.Equal(1, p.Writes);
+            Assert.Equal(new long[] { 41, 42 }, p.Calls.Single().Args["elementIds"]!.Values<long>());
+        }
     }
 
     [Fact]

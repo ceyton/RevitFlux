@@ -25,6 +25,30 @@ public sealed class CallReport
 
     public static CallReport Begin() => _current = new CallReport();
 
+    /// <summary>
+    /// A separate report for a trial run inside a call (a predicted graph output): it collects
+    /// the trial's changes; the call's own report is back in place when the scope is disposed.
+    /// </summary>
+    public static IDisposable Scratch(out CallReport scratch)
+    {
+        var saved = _current;
+        scratch = _current = new CallReport();
+        return new Restore(saved);
+    }
+
+    private sealed class Restore : IDisposable
+    {
+        private readonly CallReport? _saved;
+        private bool _done;
+        public Restore(CallReport? saved) => _saved = saved;
+        public void Dispose()
+        {
+            if (_done) return;
+            _done = true;
+            _current = _saved;
+        }
+    }
+
     public static CallReport? End()
     {
         var report = _current;

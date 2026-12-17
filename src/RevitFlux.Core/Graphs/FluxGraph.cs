@@ -22,9 +22,16 @@ public enum PortType { Number, Integer, Text, Bool, Point, Ids, Any }
 /// </summary>
 public sealed class FluxGraph
 {
-    public const int Version = 1;
+    /// <summary>2: stable workflow and node ids, and the model element ids were recorded in.</summary>
+    public const int Version = 2;
 
     [JsonProperty("format")] public int Format { get; set; } = Version;
+    /// <summary>Stable identity of this workflow: survives renames, moves and re-ordering. What a
+    /// run made in a model is bound to it (see <see cref="WorkflowBinding"/>), never to the name.</summary>
+    [JsonProperty("workflowId", NullValueHandling = NullValueHandling.Ignore)] public string? WorkflowId { get; set; }
+    /// <summary>The model the graph's element ids belong to (its identity key), when it holds
+    /// any: recorded calls and picked elements. Null for a graph without element ids.</summary>
+    [JsonProperty("recordedIn", NullValueHandling = NullValueHandling.Ignore)] public string? RecordedIn { get; set; }
     [JsonProperty("name")] public string Name { get; set; } = "Untitled";
     [JsonProperty("description", NullValueHandling = NullValueHandling.Ignore)] public string? Description { get; set; }
     [JsonProperty("nodes")] public List<GraphNode> Nodes { get; set; } = new List<GraphNode>();
@@ -44,6 +51,7 @@ public sealed class FluxGraph
     public GraphNode Add(GraphNode node)
     {
         if (string.IsNullOrEmpty(node.Id) || Node(node.Id) != null) node.Id = NextId();
+        if (string.IsNullOrEmpty(node.Uid) || Nodes.Any(n => n.Uid == node.Uid)) node.Uid = NewId("u-");
         Nodes.Add(node);
         return node;
     }
@@ -97,6 +105,8 @@ public sealed class FluxGraph
     public static FluxGraph FromJson(string json)
     {
         var graph = JsonConvert.DeserializeObject<FluxGraph>(json) ?? new FluxGraph();
+        // A file without "format" is the first version.
+        graph.LoadedFormat = JObject.Parse(json)["format"]?.Value<int?>() ?? 1;
         graph.Repair();
         return graph;
     }
@@ -108,6 +118,7 @@ public sealed class FluxGraph
     {
         Nodes ??= new List<GraphNode>();
         Wires ??= new List<GraphWire>();
+        EnsureIdentity();
         var ids = new HashSet<string>();
         foreach (var node in Nodes)
         {
@@ -127,8 +138,25 @@ public sealed class FluxGraph
         });
     }
 
+    /// <summary>Gives the workflow and each node a stable id if they have none (format 1 had
+    /// none); ids already given are kept for good. Two nodes sharing one (a copied file) split.</summary>
+    public void EnsureIdentity()
+    {
+        WorkflowId ??= NewId("wf-");
+        Format = Version;
+        var uids = new HashSet<string>();
+        foreach (var node in Nodes)
+            if (string.IsNullOrEmpty(node.Uid) || !uids.Add(node.Uid!)) { node.Uid = NewId("u-"); uids.Add(node.Uid); }
+    }
+
     /// <summary>Wires the last load left out, with the reason, so a caller can say so.</summary>
     [JsonIgnore] public List<string> DroppedWires { get; } = new List<string>();
+
+    /// <summary>The format the file had when it was read (1 = before stable ids); 0 when made here.</summary>
+    [JsonIgnore] public int LoadedFormat { get; private set; }
+
+    /// <summary>A new short random id with a prefix: "wf-1a2b3c4d5e6f".</summary>
+    public static string NewId(string prefix) => prefix + Guid.NewGuid().ToString("N").Substring(0, 12);
 
     private string? WireProblem(GraphWire w)
     {
@@ -145,6 +173,9 @@ public sealed class FluxGraph
 public sealed class GraphNode
 {
     [JsonProperty("id")] public string Id { get; set; } = "";
+    /// <summary>Stable identity: never changes with the title, position, wiring or input order.
+    /// What the node made in a model is bound to it.</summary>
+    [JsonProperty("uid", NullValueHandling = NullValueHandling.Ignore)] public string? Uid { get; set; }
     [JsonProperty("kind")] public NodeKind Kind { get; set; }
     [JsonProperty("title", NullValueHandling = NullValueHandling.Ignore)] public string? Title { get; set; }
     /// <summary>Parameters: the name a caller sets it by (graph run set:{name:value}).</summary>
@@ -168,6 +199,9 @@ public sealed class GraphNode
 
     /// <summary>Elements: the ids picked in Revit (Text holds a short summary such as "3 Walls").</summary>
     [JsonProperty("ids", NullValueHandling = NullValueHandling.Ignore)] public List<long>? Ids { get; set; }
+    /// <summary>Elements: the model they were picked in (its identity key). Numeric ids mean
+    /// nothing in another model; a graph never runs them there.</summary>
+    [JsonProperty("model", NullValueHandling = NullValueHandling.Ignore)] public string? Model { get; set; }
 
     /// <summary>Tool nodes that only read the model: their outputs are the ids they found and the reply.</summary>
     [JsonProperty("reads", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Reads { get; set; }

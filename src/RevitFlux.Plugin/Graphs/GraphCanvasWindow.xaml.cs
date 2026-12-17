@@ -27,17 +27,18 @@ public interface IGraphActions
     IReadOnlyList<string> ReadToolNames();
     /// <summary>Asks Revit to pick elements or a point, or to give its selection. done runs on any thread.</summary>
     void Pick(PickMode mode, Action<PickResult> done);
-    /// <summary>Runs a graph on Revit's thread and waits: the graph tool's reply with node states.</summary>
-    JObject Run(FluxGraph graph, string key, bool replace, IReadOnlyCollection<string> muted);
-    /// <summary>Keeps what the last run with this key made: the next run adds new elements.</summary>
-    void Bake(string key);
+    /// <summary>Applies a graph on Revit's thread and waits: the graph tool's apply reply
+    /// (plan, conflicts when some wait for an answer). resolve answers them.</summary>
+    JObject Apply(FluxGraph graph, string key, IReadOnlyCollection<string> muted, JArray? resolve);
+    /// <summary>Lets go of what the graph made in this model: it stays, the next Apply makes new elements.</summary>
+    void Keep(FluxGraph graph);
     void Select(IReadOnlyList<long> ids, Action<string> done);
 }
 
 /// <summary>
 /// The node canvas: recorded calls become nodes, their inputs become editable and can be driven
-/// by sliders; Run plays the graph in Revit as one undo step, Live re-runs on every change and
-/// replaces what the last run made. Runs on its own thread (see <see cref="GraphCanvasHost"/>).
+/// by sliders. Live preview shows what Apply would do and never writes; Apply writes only what
+/// changed as one undo step and keeps hand edits. Runs on its own thread (see <see cref="GraphCanvasHost"/>).
 /// </summary>
 public partial class GraphCanvasWindow : Window
 {
@@ -45,6 +46,8 @@ public partial class GraphCanvasWindow : Window
     private readonly bool _dark;
     private readonly NodeCanvas _canvas = new NodeCanvas();
     private readonly DispatcherTimer _liveTimer;
+    private readonly LivePreviewScheduler _preview;
+    private volatile HashSet<string> _previewMuted = new HashSet<string>();
     private readonly HashSet<string> _muted = new HashSet<string>();
     private readonly HashSet<int> _checkedCalls = new HashSet<int>();
     private string _key = NewKey();
@@ -100,8 +103,13 @@ public partial class GraphCanvasWindow : Window
         _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); Toast.Visibility = Visibility.Collapsed; };
         UpdateInsets();
 
-        _liveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(220) };
-        _liveTimer.Tick += (_, _) => { _liveTimer.Stop(); Run(); };
+        // Live Preview: computed off this thread, never in Revit; a burst of edits computes the
+        // first and the newest only, and an answer for an older graph is dropped.
+        _preview = new LivePreviewScheduler(
+            (graph, generation) => LivePreview.Propose(graph, _previewMuted, generation: generation),
+            proposal => Dispatcher.BeginInvoke(new Action(() => ShowProposal(proposal))));
+        _liveTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(60) };
+        _liveTimer.Tick += (_, _) => { _liveTimer.Stop(); PreviewNow(); };
 
         _actions.History.Changed += () => Dispatcher.BeginInvoke(new Action(FillHistory));
         PreviewKeyDown += OnKeys;
@@ -155,6 +163,9 @@ public partial class GraphCanvasWindow : Window
         try
         {
             graph ??= new FluxGraph { Name = "Untitled" };
+            // Stable ids from the first moment: what Apply makes is bound to them.
+            graph.EnsureIdentity();
+            _preview.Cancel();
             _canvas.Load(graph);
             _muted.Clear();
             _key = NewKey();
@@ -165,7 +176,7 @@ public partial class GraphCanvasWindow : Window
             _snapshot = Snapshot(graph);
             SetDirty(false);
             UpdateEmpty();
-            SetStatus(graph.Nodes.Count == 0 ? "New graph." : $"Opened '{graph.Name}': {graph.Nodes.Count} nodes. Press Run to play it in Revit.", "TextSecondary");
+            SetStatus(graph.Nodes.Count == 0 ? "New graph." : $"Opened '{graph.Name}': {graph.Nodes.Count} nodes. Turn Live on to preview, Apply to write it to the model.", "TextSecondary");
         }
         finally { _loading = false; }
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(_canvas.FitAll));
@@ -296,13 +307,47 @@ public partial class GraphCanvasWindow : Window
         }
     }
 
-    // ---------- Run ----------
+    // ---------- Live Preview ----------
 
-    private void Run()
+    /// <summary>Asks for a preview of the graph as it is now. Nothing reaches Revit.</summary>
+    private void PreviewNow()
+    {
+        if (_canvas.Graph.Nodes.Count == 0) return;
+        NodeView.CommitFocused();
+        _previewMuted = new HashSet<string>(_muted);
+        _preview.Request(_canvas.Graph.Clone());
+    }
+
+    private void ShowProposal(Proposal proposal)
+    {
+        // Live was turned off, or another graph opened, while this one computed.
+        if (LiveSwitch.IsChecked != true || _running || _preview.IsStale) return;
+        _canvas.ShowRun(LivePreview.NodeStates(_canvas.Graph, proposal.Run));
+        foreach (var id in _muted) _canvas.View(id)?.SetState(NodeStatus.Skipped, "Off: skipped");
+        QueueSide();
+        if (proposal.Blocked != null)
+        {
+            SetStatus("Preview: " + proposal.Blocked + " Apply would not run.", "WarningText");
+            return;
+        }
+        var writes = proposal.Writes;
+        var reads = proposal.ReadsPending > 0 ? $" · {proposal.ReadsPending} read{(proposal.ReadsPending == 1 ? "" : "s")} on Apply" : "";
+        SetStatus(writes == 0
+            ? "Preview: nothing to write." + reads
+            : $"Preview: {writes} call{(writes == 1 ? "" : "s")} on Apply{reads}. Nothing is written until you Apply; what did not change is left alone.", "Accent");
+    }
+
+    // ---------- Apply ----------
+
+    private void Run() => Apply(null);
+
+    /// <summary>Applies the graph: one undo step; outputs that did not change are not touched,
+    /// fields edited by hand are kept, and real conflicts are asked about first.</summary>
+    private void Apply(JArray? resolve)
     {
         if (_canvas.Graph.Nodes.Count == 0)
         {
-            SetStatus("Nothing to run. Add calls from History or nodes from Add nodes.", "TextSecondary");
+            SetStatus("Nothing to apply. Add calls from History or nodes from Add nodes.", "TextSecondary");
             return;
         }
         if (_running)
@@ -310,19 +355,12 @@ public partial class GraphCanvasWindow : Window
             _runAgain = true;
             return;
         }
-        if (LiveSwitch.IsChecked == true && MovesExisting(_canvas.Graph) is string mover)
-        {
-            LiveSwitch.IsChecked = false;
-            _liveTimer.Stop();
-            SetStatus($"Live is off: {mover} moves elements that already exist, so every run would move them again. Press Run once per change.", "WarningText");
-            return;
-        }
         NodeView.CommitFocused();
         _running = true;
         _runAgain = false;
-        RunText.Text = "Running…";
-        RunGlyph.Text = "";
-        SetStatus("Running in Revit…", "Accent");
+        RunText.Text = "Applying…";
+        RunGlyph.Text = "\uE895";
+        SetStatus("Applying in Revit…", "Accent");
         var graph = _canvas.Graph.Clone();
         var key = _key;
         var muted = _muted.ToList();
@@ -330,77 +368,59 @@ public partial class GraphCanvasWindow : Window
         var generation = _generation;
         Task.Run(() =>
         {
-            try { return _actions.Run(graph, key, true, muted); }
+            try { return _actions.Apply(graph, key, muted, resolve); }
             catch (Exception ex) { return new JObject { ["success"] = false, ["error"] = ex.Message }; }
-        }).ContinueWith(t => Dispatcher.BeginInvoke(new Action(() => Finished(t.Result, clock.ElapsedMilliseconds, generation))));
+        }).ContinueWith(t => Dispatcher.BeginInvoke(new Action(() => Applied(t.Result, clock.ElapsedMilliseconds, generation))));
     }
 
-    /// <summary>
-    /// The title of a node that moves or rotates elements the graph did not create, or null.
-    /// Replace only removes what a run added: Live would move such elements again on every change.
-    /// </summary>
-    public static string? MovesExisting(FluxGraph graph)
-    {
-        foreach (var node in graph.Nodes.Where(n => n.Kind == NodeKind.Tool && n.Tool == "modify_element"))
-        {
-            var action = node.Args?["action"]?.ToString().ToLowerInvariant();
-            if (action is not ("move" or "rotate")) continue;
-            var ids = node.Inputs.FirstOrDefault(i => i.Type == PortType.Ids) ?? node.Inputs.FirstOrDefault(i => i.Path == "elementId");
-            if (ids == null) continue;
-            // Fed only by what this graph creates: those are replaced each run, so they never drift.
-            var feeds = graph.Into(node.Id, ids.Name).ToList();
-            if (feeds.Count > 0 && feeds.All(w => CreatedBy(graph, w))) continue;
-            return node.DisplayTitle;
-        }
-        return null;
-    }
-
-    private static bool CreatedBy(FluxGraph graph, GraphWire wire)
-    {
-        var source = graph.Node(wire.From);
-        if (source == null) return false;
-        if (source.Kind == NodeKind.Tool) return wire.FromPort == "added";
-        // A list item of new elements: look one step further.
-        if (source.Kind == NodeKind.Item) return graph.Into(source.Id, "list").Any() && graph.Into(source.Id, "list").All(w => CreatedBy(graph, w));
-        return false;
-    }
-
-    private void Finished(JObject result, long ms, int generation)
+    private void Applied(JObject result, long ms, int generation)
     {
         _running = false;
-        RunText.Text = "Run";
-        RunGlyph.Text = "";
-        // Another graph was opened while this run went on: its result belongs to the old one.
+        RunText.Text = "Apply";
+        RunGlyph.Text = "\uE768";
+        // Another graph was opened while this one applied: its result belongs to the old one.
         if (generation != _generation)
         {
-            SetStatus("The previous graph's run finished. Its result is not shown here.", "TextSecondary");
-            if (_runAgain) Run();
+            SetStatus("The previous graph was applied. Its result is not shown here.", "TextSecondary");
             return;
         }
-        _canvas.ShowRun(result["nodes"] as JObject);
-        // The outputs in the properties panel show what this run gave.
-        QueueSide();
-        foreach (var id in _muted) _canvas.View(id)?.SetState(NodeStatus.Skipped, "Off: skipped on runs");
-        if (result["success"]?.Value<bool>() == true)
+        var plan = result["plan"] as JObject;
+        if (result["success"]?.Value<bool>() == false || (result["applied"] == null && result["error"] != null))
         {
-            var parts = new List<string>();
-            var added = result["added"]?.Value<int>() ?? 0;
-            var modified = result["modified"]?.Value<int>() ?? 0;
-            var replaced = result["replaced"]?.Value<int>() ?? 0;
-            if (added > 0) parts.Add($"{added} added");
-            if (modified > 0) parts.Add($"{modified} changed");
-            if (replaced > 0) parts.Add($"{replaced} from the last run replaced");
-            var calls = result["toolCalls"]?.Value<int>() ?? 0;
-            parts.Add($"{calls} tool call{(calls == 1 ? "" : "s")}");
-            SetStatus($"Ran in {ms / 1000.0:0.0} s · {string.Join(" · ", parts)}. One undo step in Revit.", "SuccessText");
+            SetStatus((result["error"]?.ToString() ?? "Apply failed") + " Nothing was changed.", "ErrorText");
+        }
+        else if (result["applied"]?.Value<bool>() == false && plan?["conflicts"] is JArray conflicts)
+        {
+            var answers = ConflictDialog.Ask(this, conflicts);
+            if (answers == null)
+            {
+                SetStatus($"Nothing applied: {conflicts.Count} output{(conflicts.Count == 1 ? "" : "s")} edited by hand wait for your answer.", "WarningText");
+            }
+            else
+            {
+                Apply(answers);
+                return;
+            }
         }
         else
         {
-            var error = result["error"]?.ToString() ?? "The run failed";
-            var rolledBack = result["rolledBack"]?.Value<bool>() == true ? " Nothing was changed: the run was rolled back." : "";
-            SetStatus(error + rolledBack, "ErrorText");
+            var writes = result["writes"]?.Value<int>() ?? 0;
+            var kept = plan?["keptByHand"]?.Value<int>() ?? 0;
+            var keptText = kept > 0 ? $" {kept} field{(kept == 1 ? "" : "s")} you edited by hand kept." : "";
+            if (writes == 0) SetStatus("Nothing to change: the model already matches the graph." + keptText, "SuccessText");
+            else
+            {
+                var parts = new List<string>();
+                void Part(string name, string label) { if (plan?[name]?.Value<int>() is int n && n > 0) parts.Add($"{n} {label}"); }
+                Part("create", "made");
+                Part("update", "updated in place");
+                Part("recreate", "replaced");
+                Part("remove", "removed");
+                SetStatus($"Applied in {ms / 1000.0:0.0} s · {string.Join(" · ", parts)}.{keptText} One undo step in Revit.", "SuccessText");
+            }
         }
-        if (_runAgain) Run();
+        if (_runAgain) { Apply(null); return; }
+        if (LiveSwitch.IsChecked == true) PreviewNow();
     }
 
     private void SetStatus(string text, string brush)
@@ -451,24 +471,24 @@ public partial class GraphCanvasWindow : Window
     {
         if (LiveSwitch.IsChecked == true)
         {
-            SetStatus("Live: every change runs the graph again and replaces what the last run made. Keep stops replacing.", "Accent");
-            Run();
+            SetStatus("Live preview: every change shows what Apply would do. Nothing is written until you Apply.", "Accent");
+            PreviewNow();
         }
         else
         {
             _liveTimer.Stop();
-            _runAgain = false;
-            SetStatus("Live is off. Press Run to play the graph.", "TextSecondary");
+            _preview.Cancel();
+            _canvas.ClearRun();
+            SetStatus("Live preview is off. Apply writes the graph to the model.", "TextSecondary");
         }
     }
 
     private void OnBake(object sender, RoutedEventArgs e)
     {
-        var key = _key;
-        Task.Run(() => _actions.Bake(key));
-        _key = NewKey();
+        var graph = _canvas.Graph.Clone();
+        Task.Run(() => _actions.Keep(graph));
         _canvas.ClearRun();
-        SetStatus("Kept. The elements of the last run stay in the model; the next run makes new ones.", "SuccessText");
+        SetStatus("Kept. What the graph made stays as ordinary elements; the next Apply makes new ones.", "SuccessText");
     }
 
     private void OnSave(object sender, RoutedEventArgs e) => Save();
@@ -659,6 +679,7 @@ public partial class GraphCanvasWindow : Window
         // The host keeps one window: hide it, keep its state.
         e.Cancel = true;
         _liveTimer.Stop();
+        _preview.Cancel();
         _runAgain = false;
         LiveSwitch.IsChecked = false;
         Hide();
@@ -846,6 +867,7 @@ public partial class GraphCanvasWindow : Window
         {
             case "clear":
                 node.Ids = new List<long>();
+                node.Model = null;
                 node.Text = null;
                 view.Build();
                 OnCanvasChanged(true);
@@ -900,6 +922,7 @@ public partial class GraphCanvasWindow : Window
         else
         {
             node.Ids = result.Ids.ToList();
+            node.Model = result.Model;
             node.Text = result.Summary;
             SetStatus($"{result.Ids.Count} element{(result.Ids.Count == 1 ? "" : "s")} picked: {result.Summary}.", "SuccessText");
         }
@@ -1181,7 +1204,7 @@ public partial class GraphCanvasWindow : Window
         about.Children.Add(Caption(graph.Nodes.Count == 0
             ? "Empty. Add a node with Tab or a double-click, or add calls from History."
             : $"{graph.Nodes.Count} node{(graph.Nodes.Count == 1 ? "" : "s")}, {tools} Revit action{(tools == 1 ? "" : "s")}, {graph.Wires.Count} wire{(graph.Wires.Count == 1 ? "" : "s")}."));
-        about.Children.Add(Caption("Run plays it in Revit as one undo step. Live runs it again on every change and replaces what the last run made; Keep stops replacing.", 6));
+        about.Children.Add(Caption("Live shows what Apply would do and writes nothing. Apply writes only what changed, as one undo step, and keeps your edits; Keep lets go of what it made.", 6));
         if (_muted.Count > 0) about.Children.Add(Caption($"{_muted.Count} node{(_muted.Count == 1 ? " is" : "s are")} off.", 6));
 
         var keys = Section("Shortcuts");
@@ -1348,9 +1371,9 @@ public partial class GraphCanvasWindow : Window
         var commands = new List<(LibraryEntry entry, Action run)>();
         void Command(string title, string detail, string glyph, Action run) =>
             commands.Add((new LibraryEntry("Actions", title, detail, glyph, "TextSecondary", () => new GraphNode { Kind = NodeKind.Watch }, keywords: "command action"), run));
-        Command("Run", "Play the graph in Revit as one undo step · Ctrl+Enter", "\uE768", Run);
-        Command(LiveSwitch.IsChecked == true ? "Turn Live off" : "Turn Live on", "Run again on every change", "\uE945", () => LiveSwitch.IsChecked = LiveSwitch.IsChecked != true);
-        Command("Keep the last run", "The next run adds new elements instead of replacing", "\uE718", () => OnBake(this, new RoutedEventArgs()));
+        Command("Apply", "Write the graph to the model as one undo step · Ctrl+Enter", "\uE768", Run);
+        Command(LiveSwitch.IsChecked == true ? "Turn Live preview off" : "Turn Live preview on", "Show what Apply would do on every change", "\uE945", () => LiveSwitch.IsChecked = LiveSwitch.IsChecked != true);
+        Command("Keep what it made", "The next Apply makes new elements", "\uE718", () => OnBake(this, new RoutedEventArgs()));
         Command("Save", "Ctrl+S", "\uE74E", () => Save());
         Command("New graph", "Ctrl+N", "\uE8F4", () => Load(null));
         Command("Open a saved graph", "Ctrl+O", "\uE838", () => OnOpen(this, new RoutedEventArgs()));

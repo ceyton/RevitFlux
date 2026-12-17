@@ -18,6 +18,8 @@ public sealed class RecordedCall
     public IReadOnlyList<long> Modified { get; }
     public string? Summary { get; }
     public string? Document { get; }
+    /// <summary>The model's identity key ("path:...", "central:..."): what its element ids belong to.</summary>
+    public string? Model { get; set; }
 
     public RecordedCall(string tool, JObject args, DateTime atUtc, IReadOnlyList<long>? added = null,
         IReadOnlyList<long>? modified = null, string? summary = null, string? document = null)

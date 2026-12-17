@@ -39,7 +39,7 @@ public static class ToolCatalog
             var names = string.Join(", ", hidden.Select(t => t.ProtocolTool.Name).OrderBy(n => n, StringComparer.Ordinal));
             var saved = SavedGraphs.All();
             return saved.Count == 0 ? names
-                : names + "\nsaved graphs (run with graph action=run): " + string.Join(", ", saved.Take(40).Select(g => g.Name)) + (saved.Count > 40 ? $" and {saved.Count - 40} more" : "");
+                : names + "\nsaved graphs (graph action=preview, then apply): " + string.Join(", ", saved.Take(40).Select(g => g.Name)) + (saved.Count > 40 ? $" and {saved.Count - 40} more" : "");
         }
 
         var hits = hidden
