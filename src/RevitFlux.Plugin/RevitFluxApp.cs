@@ -88,6 +88,7 @@ public class RevitFluxApp : IExternalApplication
             _session.Journal = new Core.Tasks.OutcomeJournal(Core.Tasks.OutcomeJournal.DefaultFile);
             _session.AutoModeChanged += OnAutoModeChanged;
             _session.AutoModeActivity += () => _statusPanel?.Refresh();
+            _session.Authority.Changed += OnDelegationChanged;
             var analyzer = new DocumentAnalyzer();
 
             _router = new CortexRouter(_session, analyzer);
@@ -181,7 +182,11 @@ public class RevitFluxApp : IExternalApplication
     {
         try
         {
-            if (_session != null) _session.AutoModeChanged -= OnAutoModeChanged;
+            if (_session != null)
+            {
+                _session.AutoModeChanged -= OnAutoModeChanged;
+                _session.Authority.Changed -= OnDelegationChanged;
+            }
             _socketService?.Stop();
             _statusPanel?.Shutdown();
             _canvas?.Shutdown();
@@ -353,6 +358,12 @@ public class RevitFluxApp : IExternalApplication
             if (_app._session != null) _app._session.AutoMode = false;
         }
 
+        // Authority is thread-safe; the panel reads and stops delegations directly.
+        public (string Title, string Detail)? Delegation =>
+            _app._session == null ? null : Core.Tasks.DelegationActions.Banner(_app._session.Authority);
+
+        public void StopDelegation() => _app._session?.Authority.RevokeAll("stopped from the status panel");
+
         public void SelectElements(System.Collections.Generic.IReadOnlyList<long> ids, bool zoom, string? document, Action<string> done)
         {
             _app._selectHandler.Set(ids, zoom, document, done);
@@ -386,6 +397,14 @@ public class RevitFluxApp : IExternalApplication
     {
         _statusPanel?.Refresh();
         if (active) _revitDispatcher?.BeginInvoke(new Action(ShowStatusPanel));
+    }
+
+    /// <summary>A delegation started, ended or was used (any thread). Shown like Auto mode:
+    /// while one is in force the panel shows it with Stop.</summary>
+    private void OnDelegationChanged()
+    {
+        _statusPanel?.Refresh();
+        if (_session?.Authority.Active().Count > 0) _revitDispatcher?.BeginInvoke(new Action(ShowStatusPanel));
     }
 
     private void CreateRibbonPanel(UIControlledApplication application)

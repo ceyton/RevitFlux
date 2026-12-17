@@ -62,7 +62,8 @@ public sealed class ToolRequestQueue
     // Requests the caller stopped waiting for, by id, so their outcome can still be read.
     private readonly Dictionary<string, ToolRequest> _jobs = new Dictionary<string, ToolRequest>();
     private const int MaxJobs = 20;
-    private int _counter;
+    // Per process, not per queue: a queue made again (Reinitialize) never reuses a job id or task key.
+    private static int _counter;
     private ToolRequest? _current;
 
     /// <summary>A request the caller stopped waiting for (detached or timed out) has finished.
@@ -158,9 +159,61 @@ public sealed class ToolRequestQueue
             default:
                 return CortexResult<object>.Fail(CortexErrorCode.PermissionDenied,
                     $"The earlier call with idempotencyKey '{request.IdempotencyKey}' has no known outcome ({existing!.Summary ?? existing.State.ToString()}). Nothing ran.",
-                    suggestion: "Check the model for its result first; run it again only with a new key if it did not happen.",
+                    suggestion: "Check the model for its result, then settle it: write_outcomes reconcile {key, state, note}.",
                     context: new Dictionary<string, object> { ["outcome"] = "Unknown", ["tool"] = existing.Tool, ["started"] = existing.StartedUtc.ToString("o") });
         }
+    }
+
+    /// <summary>
+    /// The task steps every write gets, where the tool did not record its own: scope, preview,
+    /// run, check (the changes were found in the model at call end) and what was kept after a
+    /// failure. Reads get none.
+    /// </summary>
+    private void NoteSteps(ToolRequest request, CallReport report, CortexResult<object> result, string? scopeProblem, bool journalAnswered)
+    {
+        var write = IsWrite?.Invoke(request) ?? true;
+        if (!write && report.TaskSteps.Count == 0) return;
+        var error = result.Error?.Message ?? "failed";
+        if (scopeProblem != null)
+        {
+            report.NoteStep(Tasks.TaskStage.Resolve, Tasks.StepState.Failed, scopeProblem);
+            return;
+        }
+        if (journalAnswered)
+        {
+            report.NoteStep(Tasks.TaskStage.Execute, Tasks.StepState.Skipped,
+                result.Success ? "already done with this key: nothing ran again" : error);
+            return;
+        }
+        if (!write) return;
+        // Declined or refused: nothing ran, and the approval step already says why.
+        if (report.TaskSteps.Any(s => s.Stage == Tasks.TaskStage.Authorize && s.State == Tasks.StepState.Failed)) return;
+        var preview = PreviewPolicy.Resolve(request.Tool.Name, request.Input, readOnlyTool: false).Mode == CallMode.Preview;
+        if (preview)
+        {
+            if (!report.HasTaskStep(Tasks.TaskStage.Preview))
+                report.NoteStep(Tasks.TaskStage.Preview, result.Success ? Tasks.StepState.Done : Tasks.StepState.Failed,
+                    result.Success ? "previewed: nothing changed" : error);
+            return;
+        }
+        if (!report.HasTaskStep(Tasks.TaskStage.Execute))
+            report.NoteStep(Tasks.TaskStage.Execute, result.Success ? Tasks.StepState.Done : Tasks.StepState.Failed,
+                result.Success ? Summary(result) ?? "done" : error);
+        var changes = report.ChangeSummary();
+        if (result.Success && changes != null && !report.HasTaskStep(Tasks.TaskStage.Verify))
+            report.NoteStep(Tasks.TaskStage.Verify, Tasks.StepState.Done, "the changes are in the model at the end");
+        if (!result.Success && changes != null && !report.HasTaskStep(Tasks.TaskStage.Recover))
+            report.NoteStep(Tasks.TaskStage.Recover, Tasks.StepState.Failed, "kept after the failure: " + changes + ". Check them, or undo in Revit");
+    }
+
+    private static string? Summary(CortexResult<object> result)
+    {
+        try
+        {
+            var text = result.Data is JObject o ? o["summary"]?.ToString() : null;
+            return string.IsNullOrEmpty(text) ? null : text!.Length > 160 ? text.Substring(0, 157) + "…" : text;
+        }
+        catch { return null; }
     }
 
     private static void FinishJournal(ToolRequest request, string key, CortexResult<object> result)
@@ -343,14 +396,19 @@ public sealed class ToolRequestQueue
         report.Tool = request.Tool.Name;
         try { CallStarting?.Invoke(request, report); } catch { /* extra; never block the call */ }
         string? journalKey = null;
+        string? scopeProblem = null;
+        var journalAnswered = false;
         try
         {
-            var scopeProblem = ScopeProblem(request);
+            scopeProblem = ScopeProblem(request);
             CortexResult<object> Execute() => request.Tool.Execute(request.Input, request.Session);
             if (scopeProblem != null)
                 result = CortexResult<object>.Fail(CortexErrorCode.PermissionDenied, scopeProblem);
             else if (Admit(request, out journalKey) is { } answered)
+            {
                 result = answered;
+                journalAnswered = true;
+            }
             else
                 result = Around != null ? Around(request, Execute) : Execute();
         }
@@ -364,9 +422,11 @@ public sealed class ToolRequestQueue
         }
         if (journalKey != null) FinishJournal(request, journalKey, result);
         try { CallEnding?.Invoke(request, report); } catch { /* extra; never lose the result */ }
+        NoteSteps(request, report, result, scopeProblem, journalAnswered);
+        var trail = report.TaskSteps.Count > 0 ? request.Session.Trail.Append(report.TaskKey ?? request.Id, report.TaskSteps) : null;
         if (request.Activity != null)
         {
-            var detail = report.ToDetail();
+            var detail = report.ToDetail(trail);
             if (!detail.IsEmpty) request.Activity.Detail = detail;
         }
         result = Attach(result, CallReport.End());

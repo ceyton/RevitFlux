@@ -22,6 +22,9 @@ public interface IStatusActions
     void OpenSettings();
     AutoApproveState AutoApprove { get; }
     void StopAutoApprove();
+    /// <summary>The delegation in force (title, detail), or null.</summary>
+    (string Title, string Detail)? Delegation { get; }
+    void StopDelegation();
     /// <summary>Selects (zoom: and zooms to) elements on Revit's thread; <paramref name="done"/> gets one
     /// line back, on Revit's thread.</summary>
     void SelectElements(IReadOnlyList<long> ids, bool zoom, string? document, Action<string> done);
@@ -40,6 +43,7 @@ public partial class StatusPanel : Window
     private readonly IntPtr _revitWindow;
     private readonly DispatcherTimer _clock;
     private readonly DispatcherTimer _follow;
+    private readonly DispatcherTimer _delegationClock;
     private bool _running;
     private int _port;
     private bool _collapsed;
@@ -64,6 +68,8 @@ public partial class StatusPanel : Window
         _clock.Tick += (_, _) => Render(recent: false);
         _follow = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
         _follow.Tick += (_, _) => FollowRevit();
+        _delegationClock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(30) };
+        _delegationClock.Tick += (_, _) => Render(recent: false);
 
         _log.Changed += OnLogChanged;
         SourceInitialized += (_, _) =>
@@ -164,6 +170,17 @@ public partial class StatusPanel : Window
         if (auto.On)
             AutoDetail.Text = (auto.Approved == 0 ? "Nothing allowed yet" : $"{auto.Approved} change{(auto.Approved == 1 ? "" : "s")} allowed")
                               + $" · since {auto.SinceUtc.ToLocalTime():HH:mm}";
+        // Delegation: named operations run without a dialog until it ends or the user stops it.
+        var delegation = _actions.Delegation;
+        DelegationBanner.Visibility = delegation != null && _running ? Visibility.Visible : Visibility.Collapsed;
+        if (delegation != null)
+        {
+            DelegationTitle.Text = delegation.Value.Title;
+            DelegationDetail.Text = delegation.Value.Detail;
+            // Ends on time even when nothing else happens: look again each half minute.
+            if (!_delegationClock.IsEnabled) _delegationClock.Start();
+        }
+        else _delegationClock.Stop();
         if (busy) { if (!_clock.IsEnabled) _clock.Start(); }
         else _clock.Stop();
 
@@ -227,6 +244,7 @@ public partial class StatusPanel : Window
         });
 
         if (item.Error != null && item.Error != item.Summary) Line(item.Error, "ErrorText");
+        if (d != null && d.ShowsSteps) panel.Children.Add(StepList(d.Steps));
         if (d != null)
         {
             var changes = new List<string>();
@@ -236,7 +254,8 @@ public partial class StatusPanel : Window
             if (changes.Count > 0) Line("Model: " + string.Join(" · ", changes), "TextPrimary");
             foreach (var w in d.Warnings) Line($"Warning: {w.Text}" + (w.Count > 1 ? $" (×{w.Count})" : ""), "WarningText");
             foreach (var dialog in d.Dialogs) Line($"Dialog: {dialog}");
-            foreach (var approval in d.Approvals) Line(approval);
+            // With steps shown, approvals are among them.
+            if (!d.ShowsSteps) foreach (var approval in d.Approvals) Line(approval);
         }
         if (panel.Children.Count == 0) Line(item.State is ActivityState.Failed or ActivityState.Declined ? "Nothing changed." : "Read only: nothing changed in the model.");
 
@@ -254,6 +273,45 @@ public partial class StatusPanel : Window
         panel.Children.Add(actions);
         if (_selectMessage != null) Line(_selectMessage, "TextPrimary");
         return panel;
+    }
+
+    /// <summary>The task's steps, earlier calls of the same plan included: a mark (done, failed,
+    /// skipped), the stage and one line.</summary>
+    private FrameworkElement StepList(IReadOnlyList<Core.Tasks.TaskStep> steps)
+    {
+        var list = new StackPanel { Margin = new Thickness(0, 2, 0, 4) };
+        foreach (var step in steps)
+        {
+            var (glyph, brush, state) = step.State switch
+            {
+                Core.Tasks.StepState.Done => ("\uE73E", "SuccessText", "done"),
+                Core.Tasks.StepState.Failed => ("\uE711", "ErrorText", "failed"),
+                _ => ("\uE738", "TextSecondary", "skipped")
+            };
+            var grid = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var mark = new TextBlock
+            {
+                Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 11,
+                Foreground = Brush(brush), Margin = new Thickness(0, 2, 0, 0)
+            };
+            var stage = new TextBlock
+            {
+                Text = step.Label, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brush("TextPrimary"),
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            var text = new TextBlock { Text = step.Text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Brush("TextSecondary") };
+            Grid.SetColumn(stage, 1);
+            Grid.SetColumn(text, 2);
+            grid.Children.Add(mark);
+            grid.Children.Add(stage);
+            grid.Children.Add(text);
+            AutomationPropertiesHelper.SetName(grid, $"{step.Label}, {state}: {step.Text}");
+            list.Children.Add(grid);
+        }
+        return list;
     }
 
     private Button ActionButton(string text, Action click)
@@ -291,6 +349,8 @@ public partial class StatusPanel : Window
             foreach (var w in d.Warnings) text.AppendLine($"Warning ×{w.Count}: {w.Text} [{string.Join(", ", w.Ids)}]");
             foreach (var dialog in d.Dialogs) text.AppendLine($"Dialog: {dialog}");
             foreach (var approval in d.Approvals) text.AppendLine(approval);
+            if (d.ShowsSteps)
+                foreach (var step in d.Steps) text.AppendLine($"{step.AtUtc.ToLocalTime():HH:mm:ss} {step.Label} ({step.State.ToString().ToLowerInvariant()}): {step.Text}");
         }
         try
         {
@@ -414,6 +474,12 @@ public partial class StatusPanel : Window
     private void StopAuto_Click(object sender, RoutedEventArgs e)
     {
         _actions.StopAutoApprove();
+        Render();
+    }
+
+    private void StopDelegation_Click(object sender, RoutedEventArgs e)
+    {
+        _actions.StopDelegation();
         Render();
     }
 

@@ -23,6 +23,9 @@ public class StatusPanelRenderTests
         public void OpenSettings() { }
         public AutoApproveState AutoApprove => Auto ? new AutoApproveState(true, 4, DateTime.UtcNow) : default;
         public void StopAutoApprove() => Auto = false;
+        public bool Delegated;
+        public (string Title, string Detail)? Delegation => Delegated ? ("Allowed without asking: tags like the example", "12 of 200 elements · one view · until 14:30") : null;
+        public void StopDelegation() => Delegated = false;
         public void SelectElements(IReadOnlyList<long> ids, bool zoom, string? document, Action<string> done) => done("Selected");
     }
 
@@ -41,7 +44,7 @@ public class StatusPanelRenderTests
                 CallReport.Current!.AddChanges(new long[0], new long[] { 11 }, new long[] { 21, 22 });
                 CallReport.Current.AddWarning("d", "Highlighted walls overlap.", new long[] { 11 });
                 return CortexResult<object>.Ok(new JObject { ["modelChanges"] = new JObject { ["deleted"] = 2, ["modified"] = 1 } });
-            }), new JObject(), session);
+            }), new JObject { ["dryRun"] = false }, session);
         }
         finally { ActivityLog.Ambient = null; }
         queue.Drain();
@@ -95,7 +98,7 @@ public class StatusPanelRenderTests
             {
                 var log = running ? Sample() : new ActivityLog();
                 var open = details ? AddDetailedCall(log) : 0;
-                var panel = new StatusPanel(log, new NoActions { Auto = details }, IntPtr.Zero, dark)
+                var panel = new StatusPanel(log, new NoActions { Auto = details, Delegated = details }, IntPtr.Zero, dark)
                 {
                     Left = -5000, Top = -5000
                 };
@@ -104,6 +107,8 @@ public class StatusPanelRenderTests
                 panel.Show();
                 panel.UpdateLayout();
                 Assert.True(panel.ActualHeight > 200);
+                var banner = (FrameworkElement)panel.FindName("DelegationBanner");
+                Assert.Equal(details && running ? Visibility.Visible : Visibility.Collapsed, banner.Visibility);
 
                 var dir = Environment.GetEnvironmentVariable("REVITFLUX_RENDER_DIR");
                 if (!string.IsNullOrEmpty(dir))

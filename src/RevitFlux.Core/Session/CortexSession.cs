@@ -176,6 +176,9 @@ public class CortexSession
     /// <summary>Who may change what: Inspect, Review (default) or a short Delegated policy.</summary>
     public Authority Authority { get; } = new Authority();
 
+    /// <summary>Steps of recent tasks, for the status panel (memory only).</summary>
+    public TaskTrail Trail { get; } = new TaskTrail();
+
     /// <summary>Outcomes of writes sent with an idempotency key. Null: not recorded.</summary>
     public OutcomeJournal? Journal { get; set; }
 

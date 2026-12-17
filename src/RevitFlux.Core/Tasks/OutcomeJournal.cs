@@ -41,7 +41,7 @@ public enum JournalAdmission
 {
     /// <summary>New key: run it.</summary>
     Run,
-    /// <summary>The key already finished: return its recorded outcome, write nothing.</summary>
+    /// <summary>The key already changed the model (or partly): return its recorded outcome, write nothing.</summary>
     Replay,
     /// <summary>Same key, different arguments: refuse.</summary>
     Conflict,
@@ -99,7 +99,10 @@ public sealed class OutcomeJournal
                 existing = Clone(e);
                 // An unknown outcome comes first: it must be settled whatever is sent now.
                 if (e.State is OutcomeState.Pending or OutcomeState.Unknown) return JournalAdmission.Unresolved;
-                return e.Tool != tool || e.ArgsDigest != argsDigest ? JournalAdmission.Conflict : JournalAdmission.Replay;
+                if (e.Tool != tool || e.ArgsDigest != argsDigest) return JournalAdmission.Conflict;
+                // Nothing changed the first time (refused, failed, or reconciled as not done):
+                // running it again cannot write twice.
+                if (e.State != OutcomeState.NotRun) return JournalAdmission.Replay;
             }
             existing = null;
             var entry = new OutcomeEntry
@@ -127,12 +130,30 @@ public sealed class OutcomeJournal
         }
     }
 
-    /// <summary>The user or a model check settled an unknown outcome.</summary>
+    /// <summary>Recent entries, newest first.</summary>
+    public IReadOnlyList<OutcomeEntry> Recent(int take)
+    {
+        lock (_lock)
+        {
+            MergeFromDisk();
+            return _entries.Values.OrderByDescending(e => e.FinishedUtc ?? e.StartedUtc).Take(Math.Max(0, take)).Select(Clone).ToList();
+        }
+    }
+
+    /// <summary>Entries kept now (finished and unresolved).</summary>
+    public int Count
+    {
+        get { lock (_lock) return _entries.Count; }
+    }
+
+    /// <summary>The user or a model check settled an unknown outcome. Committed (or Partial)
+    /// makes the key replay; NotRun lets the same key run again.</summary>
     public bool Reconcile(string key, OutcomeState actual, string summary)
     {
         if (actual is OutcomeState.Pending or OutcomeState.Unknown) throw new ArgumentException("Reconcile to a known state");
         lock (_lock)
         {
+            MergeFromDisk();
             if (!_entries.TryGetValue(key, out var e) || e.State is not (OutcomeState.Unknown or OutcomeState.Pending)) return false;
             e.State = actual;
             e.Summary = "Reconciled: " + summary;
@@ -185,7 +206,8 @@ public sealed class OutcomeJournal
         Trim();
     }
 
-    /// <summary>Adds entries other processes wrote; never overwrites ours.</summary>
+    /// <summary>Adds entries other processes wrote, and takes their settlement of an entry
+    /// ours still has open (a reconcile done in another Revit).</summary>
     private void MergeFromDisk()
     {
         if (_file == null || !File.Exists(_file)) return;
@@ -194,10 +216,19 @@ public sealed class OutcomeJournal
             try
             {
                 var e = JsonConvert.DeserializeObject<OutcomeEntry>(line);
-                if (e != null && !string.IsNullOrEmpty(e.Key) && !_entries.ContainsKey(e.Key)) _entries[e.Key] = e;
+                if (e == null || string.IsNullOrEmpty(e.Key)) continue;
+                if (!_entries.TryGetValue(e.Key, out var ours) || Newer(e, ours)) _entries[e.Key] = e;
             }
             catch (JsonException) { }
         }
+    }
+
+    /// <summary>A finished entry beats an open one; of two finished, the later wins. Two open
+    /// entries: ours stays (it may be running here).</summary>
+    internal static bool Newer(OutcomeEntry candidate, OutcomeEntry current)
+    {
+        if (candidate.FinishedUtc == null) return false;
+        return current.FinishedUtc == null || candidate.FinishedUtc > current.FinishedUtc;
     }
 
     private static IEnumerable<string> ReadLines(string file)
@@ -233,7 +264,12 @@ public sealed class OutcomeJournal
                     }
                     catch (JsonException) { }
                 }
-            foreach (var e in _entries.Values) merged[e.Key] = e;
+            // Ours wins unless the file holds a later settlement (another Revit reconciled it).
+            foreach (var e in _entries.Values.ToList())
+            {
+                if (merged.TryGetValue(e.Key, out var other) && Newer(other, e)) _entries[e.Key] = other;
+                else merged[e.Key] = e;
+            }
             var tmp = _file + "." + Guid.NewGuid().ToString("N").Substring(0, 6) + ".tmp";
             File.WriteAllLines(tmp, merged.Values.OrderBy(e => e.StartedUtc).Select(e => JsonConvert.SerializeObject(e, Formatting.None)));
             if (File.Exists(_file)) File.Replace(tmp, _file, null);

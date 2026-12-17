@@ -163,6 +163,19 @@ public sealed class CallReport
 
     public bool HasChanges => _added.Count + _modified.Count + _deleted.Count > 0;
 
+    /// <summary>"2 added · 1 modified", or null when nothing changed.</summary>
+    public string? ChangeSummary()
+    {
+        var parts = new List<string>();
+        if (_added.Count > 0) parts.Add($"{_added.Count} added");
+        if (_modified.Count > 0) parts.Add($"{_modified.Count} modified");
+        if (_deleted.Count > 0) parts.Add($"{_deleted.Count} deleted");
+        return parts.Count == 0 ? null : string.Join(" · ", parts);
+    }
+
+    /// <summary>New Revit warnings this call raised so far (ones the model already had are not counted).</summary>
+    public int NewWarnings => _warnings.Sum(g => g.Count);
+
     // Warnings that existed before the call, by failure definition: Revit posts them again
     // when a call touches one of their elements. Loaded once, at the first warning.
     private Dictionary<string, List<HashSet<long>>>? _baseline;
@@ -250,18 +263,37 @@ public sealed class CallReport
     public void NoteApproval(string text)
     {
         if (_approvals.Count < 10) _approvals.Add(text);
+        NoteStep(Tasks.TaskStage.Authorize, Tasks.TaskTrail.ApprovalState(text), text);
     }
 
+    private readonly List<Tasks.TaskStep> _taskSteps = new List<Tasks.TaskStep>();
+
+    /// <summary>Groups this call with earlier ones of the same task (a plan's digest): the panel
+    /// shows their steps together. Null: the call is its own task.</summary>
+    public string? TaskKey { get; set; }
+
+    /// <summary>Records a step of the task (plan, preview, run, check, undo). Panel only.</summary>
+    public void NoteStep(Tasks.TaskStage stage, Tasks.StepState state, string text)
+    {
+        if (_taskSteps.Count < Tasks.TaskTrail.MaxSteps) _taskSteps.Add(new Tasks.TaskStep(stage, state, text, DateTime.UtcNow));
+    }
+
+    public IReadOnlyList<Tasks.TaskStep> TaskSteps => _taskSteps;
+
+    public bool HasTaskStep(Tasks.TaskStage stage) => _taskSteps.Any(s => s.Stage == stage);
+
     /// <summary>Everything the status panel shows for this call. Id lists keep up to
-    /// <see cref="ActivityDetail.MaxIds"/>; the counts stay complete.</summary>
-    public ActivityDetail ToDetail() => new ActivityDetail(
+    /// <see cref="ActivityDetail.MaxIds"/>; the counts stay complete. <paramref name="trail"/>:
+    /// the task's steps so far, earlier calls included.</summary>
+    public ActivityDetail ToDetail(IReadOnlyList<Tasks.TaskStep>? trail = null) => new ActivityDetail(
         Document,
         _added.Items.Take(ActivityDetail.MaxIds).ToList(), _added.Count,
         _modified.Take(ActivityDetail.MaxIds).ToList(), _modified.Count,
         _deleted.Items.Take(ActivityDetail.MaxIds).ToList(), _deleted.Count,
         _warnings.Select(g => new ActivityWarning(g.Text, g.Count, g.Ids.Items.Take(ActivityDetail.MaxIds).ToList())).ToList(),
         _dialogs.Select(d => $"{d["text"] ?? d["id"]} → {d["answer"]}").ToList(),
-        _approvals.ToList());
+        _approvals.ToList(),
+        trail ?? _taskSteps.ToList());
 
     // Revit dialogs shown during the call, with who answered them.
     private const int MaxDialogs = 5;

@@ -228,8 +228,10 @@ public sealed class ActivityDetail
         IReadOnlyList<long> added, int addedCount,
         IReadOnlyList<long> modified, int modifiedCount,
         IReadOnlyList<long> deleted, int deletedCount,
-        IReadOnlyList<ActivityWarning> warnings, IReadOnlyList<string> dialogs, IReadOnlyList<string> approvals)
+        IReadOnlyList<ActivityWarning> warnings, IReadOnlyList<string> dialogs, IReadOnlyList<string> approvals,
+        IReadOnlyList<Tasks.TaskStep>? steps = null)
     {
+        Steps = steps ?? Array.Empty<Tasks.TaskStep>();
         Document = document;
         Added = added; AddedCount = addedCount;
         Modified = modified; ModifiedCount = modifiedCount;
@@ -249,10 +251,14 @@ public sealed class ActivityDetail
     public IReadOnlyList<ActivityWarning> Warnings { get; }
     public IReadOnlyList<string> Dialogs { get; }
     public IReadOnlyList<string> Approvals { get; }
+    /// <summary>The task's steps (plan, preview, approval, run, check, undo), earlier calls of
+    /// the same plan included. Shown when there are two or more.</summary>
+    public IReadOnlyList<Tasks.TaskStep> Steps { get; }
+    public bool ShowsSteps => Steps.Count >= 2;
 
     /// <summary>Elements that still exist after the call: added, then modified.</summary>
     public IReadOnlyList<long> Selectable => Added.Concat(Modified).ToList();
 
     public bool IsEmpty => AddedCount + ModifiedCount + DeletedCount == 0 && Warnings.Count == 0
-                           && Dialogs.Count == 0 && Approvals.Count == 0;
+                           && Dialogs.Count == 0 && Approvals.Count == 0 && !ShowsSteps;
 }

@@ -164,6 +164,28 @@
             </Grid>
         </Border>
 
+        <!-- Delegation: named low-risk operations run without a dialog until it ends or the user stops it. -->
+        <Border x:Name="DelegationBanner" Visibility="Collapsed" Margin="12,0,12,12" Padding="12,10" CornerRadius="8"
+                Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource Accent}" BorderThickness="1"
+                AutomationProperties.Name="Delegation in force">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="&#xE8D7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" VerticalAlignment="Center"
+                           Margin="0,0,10,0" Foreground="{DynamicResource Accent}"/>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock x:Name="DelegationTitle" FontWeight="SemiBold" FontSize="13"
+                               Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="DelegationDetail" FontSize="12" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button x:Name="StopDelegationButton" Grid.Column="2" Content="Stop" Padding="12,5" FontSize="13" Margin="8,0,0,0"
+                        VerticalAlignment="Center" Click="StopDelegation_Click" AutomationProperties.Name="Stop the delegation: every change asks again"/>
+            </Grid>
+        </Border>
+
         <StackPanel x:Name="Details">
             <!-- What Revit is doing now. -->
             <TextBlock Text="NOW" Style="{StaticResource SectionLabel}" Margin="16,0,16,6"/>

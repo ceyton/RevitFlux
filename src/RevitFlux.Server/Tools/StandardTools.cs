@@ -53,4 +53,51 @@ public static class StandardTools
         var result = await revit.ExecuteAsync("project_notes", p, ct);
         return result.ToLean();
     }
+
+    [McpServerTool(Name = "write_outcomes", ReadOnly = true), Description("Writes sent with run_tool idempotencyKey. list: unresolved ones (outcome unknown after a crash); all=true for recent. reconcile: after checking the model, settle one: committed (the key replays) or notRun (the key may run again; the user confirms).")]
+    public static async Task<string> WriteOutcomes(
+        RevitConnectionManager revit,
+        [Description("list | reconcile. Default list")] string action = "list",
+        [Description("list: recent writes too, not only unresolved")] bool? all = null,
+        [Description("list: entries. Default 20")] int? limit = null,
+        [Description("reconcile: the idempotency key")] string? key = null,
+        [Description("reconcile: committed | partial | notRun")] string? state = null,
+        [Description("reconcile: what you checked in the model")] string? note = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject { ["action"] = action };
+        if (all != null) p["all"] = all;
+        if (limit != null) p["limit"] = limit;
+        if (key != null) p["key"] = key;
+        if (state != null) p["state"] = state;
+        if (note != null) p["note"] = note;
+        var result = await revit.ExecuteAsync("write_outcomes", p, ct);
+        return result.ToLean();
+    }
+
+    [McpServerTool(Name = "delegation"), Description("Let named low-risk operations run without a dialog for a while (repetitive work the user already approved once). request asks the user in Revit; Auto mode never answers it. Deletes, type-wide edits and external effects still ask. status | request | stop.")]
+    public static async Task<string> Delegation(
+        RevitConnectionManager revit,
+        [Description("status | request | stop. Default status")] string action = "status",
+        [Description("request: operations (status lists the delegable ones)")] string[]? operations = null,
+        [Description("request: minutes, 1-120. Default 30")] int? minutes = null,
+        [Description("request: most elements per change. Default 50")] int? maxPerChange = null,
+        [Description("request: most elements in all. Default 200")] int? maxTotal = null,
+        [Description("request: only in the active view. Default true")] bool? sameView = null,
+        [Description("request: why, shown to the user")] string? reason = null,
+        [Description("stop: one delegation; none stops all")] string? id = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject { ["action"] = action };
+        if (operations != null) p["operations"] = new JArray(operations);
+        if (minutes != null) p["minutes"] = minutes;
+        if (maxPerChange != null) p["maxPerChange"] = maxPerChange;
+        if (maxTotal != null) p["maxTotal"] = maxTotal;
+        if (sameView != null) p["sameView"] = sameView;
+        if (reason != null) p["reason"] = reason;
+        if (id != null) p["id"] = id;
+        // A request waits for the user's answer in Revit.
+        var result = await revit.ExecuteAsync("delegation", p, action == "request" ? 300 : 30, ct);
+        return result.ToLean();
+    }
 }

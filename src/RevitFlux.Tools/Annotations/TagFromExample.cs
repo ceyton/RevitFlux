@@ -40,15 +40,27 @@ internal static class TagFromExample
         snapshot.View.DocumentToken = session.DocumentToken ?? "";
         var plan = DoorTagPlanner.Plan(snapshot.View, example, snapshot.Doors.Values.Select(d => d.door), snapshot.Occupied);
 
+        // The preview and the apply of one plan are one task in the status panel.
+        var report = CallReport.Current;
+        var givenDigest = input["planDigest"]?.ToString();
+        if (report != null) report.TaskKey = "door-tags:" + (string.IsNullOrEmpty(givenDigest) ? plan.Digest : givenDigest);
+
         var approve = input["approve"] as JArray;
         if (approve == null || (input["dryRun"]?.Value<bool?>() ?? true))
+        {
+            report?.NoteStep(TaskStage.Plan, StepState.Done, $"'{view.Name}': {plan.Summary()}");
+            report?.NoteStep(TaskStage.Preview, StepState.Done, "nothing changed yet: approve the proposed tags to place them");
             return CortexResult<object>.Ok(Describe(plan, view, preview: true));
+        }
 
         var approval = new DoorTagApproval(input["planDigest"]?.ToString() ?? "", approve.Select(t => t.Value<long>()));
         var items = DoorTagPlanner.Approved(plan, approval, out var approvalError);
         if (approvalError != null)
+        {
+            report?.NoteStep(TaskStage.Plan, StepState.Failed, approvalError);
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, approvalError,
                 context: new Dictionary<string, object> { ["current"] = Describe(plan, view, preview: true) });
+        }
 
         // Authority: Inspect refuses, a delegated policy for tag_elements in this view may run it,
         // otherwise the user reviews it now. Adding tags has no critical effect.
@@ -59,7 +71,10 @@ internal static class TagFromExample
             PlanId = "door-tags:" + snapshot.View.ViewId, PlanRevision = 1, PlanDigest = plan.Digest
         }, session.CurrentScope());
         if (decision?.Verdict == AuthorityVerdict.Refused)
+        {
+            report?.NoteStep(TaskStage.Authorize, StepState.Failed, decision.Reason);
             return CortexResult<object>.Fail(CortexErrorCode.PermissionDenied, decision.Reason);
+        }
         if (decision?.Verdict == AuthorityVerdict.Allowed)
             CallReport.Current?.NoteApproval(decision.Reason);
         else if (!session.RequestConfirmation("tag doors like the example", items.Count,
@@ -78,8 +93,23 @@ internal static class TagFromExample
                 postcondition: _ => DoorTagPlanner.Verify(plan, items, ReadBack(doc, view, created), snapshot.Occupied, snapshot.View.Scale));
         }
         var result = outcome.ToResult();
-        if (!result.Success) return result;
+        // A delegated run that raised a new warning ends the delegation (the next one asks).
+        var delegationEnded = decision?.Verdict == AuthorityVerdict.Allowed
+            && session.Authority.NoteWarnings(decision.PolicyId, CallReport.Current?.NewWarnings ?? 0);
+        if (!result.Success)
+        {
+            if (outcome.Postconditions.Count > 0)
+                report?.NoteStep(TaskStage.Verify, StepState.Failed, string.Join("; ", outcome.Postconditions));
+            else
+                report?.NoteStep(TaskStage.Execute, StepState.Failed, result.Error?.Message ?? "failed");
+            report?.NoteStep(TaskStage.Recover, outcome.RolledBack ? StepState.Done : StepState.Failed,
+                outcome.RolledBack ? "rolled back: nothing was kept" : "Revit did not roll back: check the view");
+            return result;
+        }
+        report?.NoteStep(TaskStage.Execute, StepState.Done, $"{created.Count} tag(s) placed in one undo step");
+        report?.NoteStep(TaskStage.Verify, StepState.Done, "every new tag is where the plan put it, of the example's type");
         var body = Describe(plan, view, preview: false);
+        if (decision?.PolicyId != null) body["approvedBy"] = delegationEnded ? "delegation (now ended: new warnings)" : "delegation";
         body["created"] = new JArray(created.Values);
         body["verified"] = true;
         body["unresolved"] = new JArray(plan.Of(DoorTagStatus.Unresolved).Select(i => Item(i)));

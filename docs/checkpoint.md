@@ -61,7 +61,7 @@ the 2027 API (pre-existing, untouched).
   tool -> CallReport -> history -> Canvas) written down.
 - Instrumentation (queue wait, host-thread time) from milestone 6.
 
-## Milestone 2: one execution path (in progress; built and tested, not host-verified)
+## Milestone 2: one execution path (built and tested, not host-verified; two leftovers)
 
 Built, with synthetic tests (39 new):
 
@@ -78,15 +78,23 @@ Built, with synthetic tests (39 new):
 Behaviour changes: a write whose model switched or closed while queued is refused
 ("Nothing was changed"); a dialog answer given after the model switched is ignored.
 
-Not done in milestone 2: delegation is not yet offered in the UI (no way to grant one
-from Revit, so Review stays in force); reconcile of an Unknown outcome has no tool yet
-(the reply says to check the model and use a new key); task pane (resolve/plan/preview/
-authorize/execute/verify/recover view); revision/selection/links/phase dependencies are
-modelled but only the document is enforced at write time; one shared action contract for
-direct calls, batch and graph (the queue path covers direct calls and batch as a whole; graph
-nodes run inside GraphTool).
+Second block (45 new tests):
 
-Tests now: 687 pass on R24 and R26, 0 skipped.
+| Capability | Where | Evidence |
+|---|---|---|
+| Settle an unknown outcome: `write_outcomes` list (unresolved, or `all` recent, capped with `entriesOmitted`) and reconcile {key, state committed/partial/notRun, note}. Committed replays; notRun lets the key run again and always asks (critical: Auto mode does not answer). Only Unknown is settled; a Pending one is still running | `Core/Tasks/OutcomeActions.cs`, `Tools/Project/WriteOutcomesTool.cs`, server `write_outcomes` (hidden) | OutcomeActionsTests |
+| A keyed write that changed nothing (refused, failed, reconciled notRun) runs again with the same key; a reconcile in one Revit is not undone by another that still had it open (finished beats open, later beats earlier) | `OutcomeJournal.Begin/Newer/Save` | OutcomeActionsTests |
+| Delegation: `delegation` request (operations from `Authority.Delegable`, at most 120 min, per-change and total limits, one view by default) asks the user in a critical dialog naming the model; status; stop (never asks). Ends on Stop in the panel, Turn off, model switch, time, or a new warning after a delegated change (`NoteWarnings`). Only `tag_elements` (door workflow) consults delegations | `Core/Tasks/DelegationActions.cs`, `Authority` (Changed, Active, LastEnded, NoteWarnings), `Tools/Project/DelegationTool.cs`, server `delegation` (hidden) | DelegationActionsTests |
+| Status panel: delegation banner (what, used of total, where, until) with Stop; shows the panel when one starts | `StatusPanel.xaml(.cs)`, `RevitFluxApp.OnDelegationChanged` | StatusPanelRenderTests (banner visible, renders light/dark) |
+| Task view: each write leaves steps Scope / Plan / Preview / Approval / Run / Check / Undo; the door workflow's preview and apply share the plan digest as one task; the row details show the whole trail (panel only, never in replies) | `Core/Tasks/TaskTrail.cs`, `CallReport.NoteStep/TaskKey`, queue `NoteSteps`, `TagFromExample`, `StatusPanel.StepList` | TaskTrailTests |
+| Job ids are unique per process (a re-made queue never reuses one) | `ToolRequestQueue._counter` static | TaskTrailTests |
+
+Still not done in milestone 2: revision/selection/links/phase dependencies are modelled but
+only the document is enforced at write time; one shared action contract for direct calls,
+batch and graph (graph nodes run inside GraphTool); delegation covers only operations that
+consult `Authority` (door tagging), other writes keep their own confirmation.
+
+Tests now: 732 pass on R24 and R26, 0 skipped. Builds: sln R24/R26, Tools + Plugin R23, Plugin R27.
 
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
@@ -111,9 +119,18 @@ Tests now: 687 pass on R24 and R26, 0 skipped.
    is busy while calls run; the refusal itself is covered by TaskScopeTests.)
 10. `run_tool {name:"set_element_parameters", arguments:{..., idempotencyKey:"t1"}}` twice ->
    second reply `replayed:true`, one change in the undo list.
+11. `delegation request {operations:["tag_elements"], minutes:10}` -> Revit dialog names the
+   model, Allow; panel shows the banner; a door-tag apply runs without a dialog, reply
+   `approvedBy: delegation`, banner counts the tags; Stop in the panel -> next apply asks.
+   Also: Cancel grants nothing; Auto mode on still asks; switching models ends it.
+12. Unknown outcome: start a keyed write, end Revit from Task Manager mid-call (owner's call,
+   blank project only), restart -> `write_outcomes` lists it unknown; same key refused;
+   reconcile notRun asks, then the key runs once.
+13. Panel task view: door preview then apply -> the apply row shows Plan, Preview, Approval,
+   Run, Check; a declined dialog shows Approval failed and no Run.
 
 ## Next concrete step
 
-Host-verify steps 8-10 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then milestone 2 remainder: grant/stop a delegation from the status
-panel, a reconcile action for Unknown outcomes, and the task pane view of a plan.
+Host-verify steps 8-13 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then the milestone 2 leftovers (revision/selection dependencies at
+write time; graph nodes through the shared action path), then milestone 3.
