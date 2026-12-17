@@ -61,6 +61,33 @@ the 2027 API (pre-existing, untouched).
   tool -> CallReport -> history -> Canvas) written down.
 - Instrumentation (queue wait, host-thread time) from milestone 6.
 
+## Milestone 2: one execution path (in progress; built and tested, not host-verified)
+
+Built, with synthetic tests (39 new):
+
+| Capability | Where | Evidence |
+|---|---|---|
+| Scope token per request: instance, connection generation, document token (issued per open document, never reused, not path/title), revision, view | `Core/Tasks/TaskScope.cs`, `ToolRequestQueue.Enqueue` | TaskScopeTests |
+| Writes revalidated on the Revit thread: a write queued for one model never runs in another, nor after a reconnect | `ToolRequestQueue.ScopeProblem`, `RevitThreadDispatcher` (`IsWrite`) | QueuedWrite_DoesNotRun_InAnotherModel, _AfterReconnect |
+| An approval counts only for the model it was asked in (normal and critical) | `CortexSession.RequestConfirmation` | PendingApproval_IsRefused_AfterTheActiveDocumentSwitches |
+| No confirmation dialog = refused (was: proceed) | `CortexSession` | RequestConfirmation_NoCallbackSet_FailsClosed |
+| Authority: Inspect / Review (default) / Delegated (named operations, one document and view, per-change and total element limits, at most 2 h, ends on Stop, scope change, expiry or a new warning); delete, collateral, type-wide, broad replace and external effects always need review; approvals single-use, bound to plan id + revision + digest + scope, 30 min | `Core/Tasks/Authority.cs` | AuthorityTests |
+| Outcome journal: `idempotencyKey` through `run_tool`; a resend replays the first outcome, other arguments conflict, a write interrupted by a crash is Unknown and never retried blindly; shared by several Revits (mutex + merge); bounded (500, 14 days, unknown kept) | `Core/Tasks/OutcomeJournal.cs`, queue `Admit`/`FinishJournal`, `~/.revitflux/journal/outcomes.jsonl` | OutcomeJournalTests, IdempotentQueueTests |
+| Door workflow: plan digest includes the document token (a Save As copy keeps ids and unique ids); apply goes through Authority (Inspect refuses, a delegation may run it, else the dialog) | `DoorTagging.DigestOf`, `TagFromExample` | PlanFromOneModel_DoesNotApply_InACopyWithTheSameIds |
+
+Behaviour changes: a write whose model switched or closed while queued is refused
+("Nothing was changed"); a dialog answer given after the model switched is ignored.
+
+Not done in milestone 2: delegation is not yet offered in the UI (no way to grant one
+from Revit, so Review stays in force); reconcile of an Unknown outcome has no tool yet
+(the reply says to check the model and use a new key); task pane (resolve/plan/preview/
+authorize/execute/verify/recover view); revision/selection/links/phase dependencies are
+modelled but only the document is enforced at write time; one shared action contract for
+direct calls, batch and graph (the queue path covers direct calls and batch as a whole; graph
+nodes run inside GraphTool).
+
+Tests now: 687 pass on R24 and R26, 0 skipped.
+
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
 1. `get_project_info`: filePath empty, not workshared, no elements beyond the template.
@@ -78,10 +105,15 @@ the 2027 API (pre-existing, untouched).
    approve`) -> 4 tags, `verified:true`, one undo step. Same call again -> 0 proposed. Move a
    tag, rerun -> retained, not moved back. Add a note near a door before applying an old
    digest -> refused as stale.
+9. Scope: with two blank projects open, a write after switching goes to the one in front and
+   the status panel names it; closing a project while RevitFlux is on leaves no write bound to
+   it. (A write queued in one model and run in another is hard to cause by hand, because Revit
+   is busy while calls run; the refusal itself is covered by TaskScopeTests.)
+10. `run_tool {name:"set_element_parameters", arguments:{..., idempotencyKey:"t1"}}` twice ->
+   second reply `replayed:true`, one change in the undo list.
 
 ## Next concrete step
 
-Host-verify step 8 in a blank Revit 2026 project (owner switches RevitFlux on). Then
-milestone 2: one typed execution path (task scope binding + revalidation before write),
-starting from the door workflow; the first failing test to write is
-"a pending approval is refused after the active document switches" (scope token mismatch).
+Host-verify steps 8-10 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then milestone 2 remainder: grant/stop a delegation from the status
+panel, a reconcile action for Unknown outcomes, and the task pane view of a plan.

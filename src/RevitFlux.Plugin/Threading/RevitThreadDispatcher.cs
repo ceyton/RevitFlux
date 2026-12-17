@@ -32,6 +32,9 @@ public class RevitThreadDispatcher
             report.Document = DocumentKey(doc);
             if (report.HasChanges) report.Verify(id => Caching.DocumentChangeWatcher.Exists(doc, id));
         };
+        // Reads answer for the model in front; anything that can write must still be in the
+        // model it was requested for.
+        _queue.IsWrite = request => IsReadOnly?.Invoke(request.Tool.Name) != true;
         _queue.Around = (request, execute) =>
         {
             var name = request.Tool.Name;

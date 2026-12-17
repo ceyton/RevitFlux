@@ -28,6 +28,12 @@ public sealed class ToolRequest
     public ICortexTool Tool { get; }
     public JObject Input { get; }
     public CortexSession Session { get; }
+    /// <summary>Where the request was made (instance, connection, document). Checked again on
+    /// the Revit thread: a write never runs in a model other than the one it was asked for.</summary>
+    public Tasks.ScopeToken? Scope { get; internal set; }
+    /// <summary>The caller's idempotency key (taken out of the arguments): a write with the same
+    /// key runs once; a resend gets the first outcome.</summary>
+    public string? IdempotencyKey { get; internal set; }
     public CortexResult<object>? Result { get; internal set; }
     internal ToolRequestState State = ToolRequestState.Queued;
     /// <summary>The caller chose not to wait (waitSeconds); the request still runs and its
@@ -75,6 +81,20 @@ public sealed class ToolRequestQueue
     /// an undo boundary that is always rolled back. Null runs the tool directly.</summary>
     public Func<ToolRequest, Func<CortexResult<object>>, CortexResult<object>>? Around { get; set; }
 
+    /// <summary>Whether a request writes to the model (the plugin's read-only list). Writes whose
+    /// scope moved on between enqueue and run are refused; unknown = treated as a write.</summary>
+    public Func<ToolRequest, bool>? IsWrite { get; set; }
+
+    /// <summary>Why the request may no longer run in the current scope; null when it may.</summary>
+    public string? ScopeProblem(ToolRequest request)
+    {
+        if (request.Scope == null) return null;
+        if (IsWrite != null && !IsWrite(request)) return null;
+        var drift = request.Scope.Drift(request.Session.CurrentScope(), Tasks.ScopeDependency.Document);
+        return drift.Count == 0 ? null
+            : $"Not run: {string.Join("; ", drift)} since this change was requested. Nothing was changed; ask again in the current model.";
+    }
+
     public ToolRequestQueue(Action<ToolRequest, CortexResult<object>>? completedAfterTimeout = null)
     {
         _completedAfterTimeout = completedAfterTimeout;
@@ -84,11 +104,95 @@ public sealed class ToolRequestQueue
     {
         var request = new ToolRequest(tool, input, session, "j" + System.Threading.Interlocked.Increment(ref _counter))
         {
-            Activity = ActivityLog.Ambient
+            Activity = ActivityLog.Ambient,
+            Scope = session.CurrentScope(),
+            IdempotencyKey = TakeKey(input)
         };
         lock (_lock) _queue.Enqueue(request);
         return request;
     }
+
+    private static string? TakeKey(JObject input)
+    {
+        if (input["idempotencyKey"] is not JToken k) return null;
+        input.Remove("idempotencyKey");
+        var key = k.Type == JTokenType.String ? k.Value<string>()?.Trim() : null;
+        return string.IsNullOrEmpty(key) ? null : key;
+    }
+
+    /// <summary>
+    /// Checks the outcome journal for a keyed write. Returns the answer when the call must not
+    /// run (already done, different arguments, or an unknown earlier outcome); null to run it,
+    /// with <paramref name="key"/> set when the outcome is to be recorded.
+    /// </summary>
+    private CortexResult<object>? Admit(ToolRequest request, out string? key)
+    {
+        key = null;
+        var journal = request.Session.Journal;
+        if (request.IdempotencyKey == null || journal == null) return null;
+        if (IsWrite != null && !IsWrite(request)) return null; // reads are always safe to repeat
+        if (PreviewPolicy.Resolve(request.Tool.Name, request.Input, readOnlyTool: false).Mode == CallMode.Preview) return null;
+        var digest = ArgsDigest(request.Input);
+        var admission = journal.Begin(request.IdempotencyKey, request.Tool.Name, digest,
+            request.Scope?.DocumentToken ?? "", request.Id, out var existing);
+        switch (admission)
+        {
+            case Tasks.JournalAdmission.Run:
+                key = request.IdempotencyKey;
+                return null;
+            case Tasks.JournalAdmission.Replay:
+                return CortexResult<object>.Ok(new JObject
+                {
+                    ["replayed"] = true,
+                    ["idempotencyKey"] = existing!.Key,
+                    ["outcome"] = existing.State.ToString(),
+                    ["summary"] = existing.Summary,
+                    ["finished"] = existing.FinishedUtc?.ToString("o"),
+                    ["result"] = existing.Result,
+                    ["note"] = "Already done with this key: nothing ran again."
+                });
+            case Tasks.JournalAdmission.Conflict:
+                return CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
+                    $"idempotencyKey '{request.IdempotencyKey}' was already used for {existing!.Tool} with other arguments. Nothing ran.",
+                    suggestion: "Use a new key for a different change.");
+            default:
+                return CortexResult<object>.Fail(CortexErrorCode.PermissionDenied,
+                    $"The earlier call with idempotencyKey '{request.IdempotencyKey}' has no known outcome ({existing!.Summary ?? existing.State.ToString()}). Nothing ran.",
+                    suggestion: "Check the model for its result first; run it again only with a new key if it did not happen.",
+                    context: new Dictionary<string, object> { ["outcome"] = "Unknown", ["tool"] = existing.Tool, ["started"] = existing.StartedUtc.ToString("o") });
+        }
+    }
+
+    private static void FinishJournal(ToolRequest request, string key, CortexResult<object> result)
+    {
+        var journal = request.Session.Journal!;
+        JToken? data = null;
+        try { data = result.Data == null ? null : JToken.FromObject(result.Data); } catch { }
+        if (result.Success)
+        {
+            journal.Finish(key, Tasks.OutcomeState.Committed, (data as JObject)?["summary"]?.ToString(), data);
+            return;
+        }
+        // A failed batch may have kept earlier steps (non-atomic): partial, not "not run".
+        var committed = result.Error?.Context != null && result.Error.Context.TryGetValue("committed", out var c)
+            && c is System.Collections.IEnumerable list && list.Cast<object>().Any();
+        journal.Finish(key, committed ? Tasks.OutcomeState.Partial : Tasks.OutcomeState.NotRun, result.Error?.Message,
+            committed ? JToken.FromObject(result.Error!.Context!) : null);
+    }
+
+    private static string ArgsDigest(JObject input)
+    {
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        var bytes = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Canonical(input).ToString(Newtonsoft.Json.Formatting.None)));
+        return string.Concat(bytes.Take(12).Select(b => b.ToString("x2")));
+    }
+
+    private static JToken Canonical(JToken t) => t switch
+    {
+        JObject o => new JObject(o.Properties().OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => new JProperty(p.Name, Canonical(p.Value)))),
+        JArray a => new JArray(a.Select(Canonical)),
+        _ => t.DeepClone()
+    };
 
     public ToolRequestState GetState(ToolRequest request)
     {
@@ -238,10 +342,17 @@ public sealed class ToolRequestQueue
         var report = CallReport.Begin();
         report.Tool = request.Tool.Name;
         try { CallStarting?.Invoke(request, report); } catch { /* extra; never block the call */ }
+        string? journalKey = null;
         try
         {
+            var scopeProblem = ScopeProblem(request);
             CortexResult<object> Execute() => request.Tool.Execute(request.Input, request.Session);
-            result = Around != null ? Around(request, Execute) : Execute();
+            if (scopeProblem != null)
+                result = CortexResult<object>.Fail(CortexErrorCode.PermissionDenied, scopeProblem);
+            else if (Admit(request, out journalKey) is { } answered)
+                result = answered;
+            else
+                result = Around != null ? Around(request, Execute) : Execute();
         }
         catch (Exception ex)
         {
@@ -251,6 +362,7 @@ public sealed class ToolRequestQueue
         {
             request.Session.IsExecutionAbandoned = previous;
         }
+        if (journalKey != null) FinishJournal(request, journalKey, result);
         try { CallEnding?.Invoke(request, report); } catch { /* extra; never lose the result */ }
         if (request.Activity != null)
         {

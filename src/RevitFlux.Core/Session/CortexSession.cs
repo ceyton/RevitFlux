@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using RevitFlux.Core.Caching;
 using RevitFlux.Core.Discovery;
+using RevitFlux.Core.Tasks;
 
 namespace RevitFlux.Core.Session;
 
@@ -44,7 +45,7 @@ public class CortexSession
     /// Set by Plugin layer to show TaskDialog. Tools call this before
     /// destructive actions. Returns true to proceed, false to cancel.
     /// Parameters: (actionVerb, elementCount, description) → bool? (null = "Yes to All" was clicked).
-    /// If null callback, operation proceeds without confirmation.
+    /// No callback means nobody can be asked: the change is refused (never taken as consent).
     /// </summary>
     public Func<string, int, string?, bool?>? ConfirmAction { get; set; }
 
@@ -145,6 +146,39 @@ public class CortexSession
         DetectedLocale = "en";
     }
 
+    /// <summary>Which Revit process this is; part of every scope.</summary>
+    public string InstanceId { get; set; } = "revit-" + System.Diagnostics.Process.GetCurrentProcess().Id;
+
+    /// <summary>Bumped each time the bridge restarts (Switch off/on): requests bound to an
+    /// earlier connection never run against the new one.</summary>
+    public long ConnectionGeneration => Interlocked.Read(ref _connectionGeneration);
+    private long _connectionGeneration = 1;
+    public long BumpConnectionGeneration() => Interlocked.Increment(ref _connectionGeneration);
+
+    /// <summary>Token of the active open document (issued by the plugin on the Revit thread);
+    /// null when no model is active. Read from any thread.</summary>
+    public string? DocumentToken { get => Volatile.Read(ref _documentToken); set => Volatile.Write(ref _documentToken, value); }
+    private string? _documentToken;
+
+    /// <summary>Durable model identity, informational (central GUID, path or unsaved title).</summary>
+    public string ModelIdentity { get; set; } = "";
+
+    /// <summary>The active view, set by the plugin on view activation.</summary>
+    public long? ActiveViewId { get; set; }
+
+    /// <summary>The scope a request made now would bind to; null without an active model.</summary>
+    public ScopeToken? CurrentScope()
+    {
+        var doc = DocumentToken;
+        return doc == null ? null : new ScopeToken(InstanceId, ConnectionGeneration, doc, ModelIdentity, DocumentVersion, ActiveViewId);
+    }
+
+    /// <summary>Who may change what: Inspect, Review (default) or a short Delegated policy.</summary>
+    public Authority Authority { get; } = new Authority();
+
+    /// <summary>Outcomes of writes sent with an idempotency key. Null: not recorded.</summary>
+    public OutcomeJournal? Journal { get; set; }
+
     public void Reinitialize(DocumentCapabilities capabilities, string locale)
     {
         Store.Clear();
@@ -179,6 +213,8 @@ public class CortexSession
         if (elementCount <= 0) return true;
         if (IsExecutionAbandoned?.Invoke() == true) return false;
         var what = $"{action} ({elementCount})";
+        // An answer counts only for the model it was asked about.
+        var askedIn = DocumentToken;
         if (!critical && AutoMode)
         {
             lock (_approveAllLock) _autoApproved++;
@@ -195,15 +231,22 @@ public class CortexSession
         {
             if (CriticalConfirmAction == null) return false;
             var criticalResult = CriticalConfirmAction.Invoke(action, elementCount, description);
-            var allowed = criticalResult == true && IsExecutionAbandoned?.Invoke() != true;
+            var allowed = criticalResult == true && IsExecutionAbandoned?.Invoke() != true && !ScopeMoved(askedIn, what);
             CallReport.Current?.NoteApproval($"{(allowed ? "You allowed" : "You declined")}: {what}");
             return allowed;
         }
 
         // The dialog may also turn AutoMode on ("Allow all changes until I stop"): that
         // returns true here and the session state carries the rest.
-        var result = ConfirmAction?.Invoke(action, elementCount, description);
+        // Nobody to ask is not a yes.
+        if (ConfirmAction == null)
+        {
+            CallReport.Current?.NoteApproval($"Not confirmed (no dialog available): {what}");
+            return false;
+        }
+        var result = ConfirmAction.Invoke(action, elementCount, description);
         if (IsExecutionAbandoned?.Invoke() == true) return false;
+        if (ScopeMoved(askedIn, what)) return false;
         if (result == null)
         {
             // null = "Allow the rest of this batch".
@@ -213,6 +256,13 @@ public class CortexSession
         }
         CallReport.Current?.NoteApproval($"{(result.Value ? "You allowed" : "You declined")}: {what}");
         return result.Value;
+    }
+
+    private bool ScopeMoved(string? askedIn, string what)
+    {
+        if (DocumentToken == askedIn) return false;
+        CallReport.Current?.NoteApproval($"Answer ignored: the active model changed while asking: {what}");
+        return true;
     }
 
     /// <summary>

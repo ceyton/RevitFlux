@@ -191,6 +191,20 @@ public class DoorTaggingWorkflowTests
     }
 
     [Fact]
+    public void PlanFromOneModel_DoesNotApply_InACopyWithTheSameIds()
+    {
+        // A Save As copy keeps element ids and unique ids; only the open document differs.
+        var original = new FakeHost();
+        original.View.DocumentToken = "doc-1";
+        var plan = original.Plan();
+        var copy = new FakeHost();
+        copy.View.DocumentToken = "doc-2";
+        copy.Apply(plan, new DoorTagApproval(plan.Digest, new long[] { 3 }), out var error);
+        Assert.Contains("changed since", error);
+        Assert.Equal(0, copy.Writes);
+    }
+
+    [Fact]
     public void StaleApproval_OrApprovingANonProposal_IsRefused_WithoutWrites()
     {
         var host = new FakeHost();

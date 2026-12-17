@@ -142,13 +142,14 @@ public class CortexSessionConfirmationTests
     }
 
     [Fact]
-    public void RequestConfirmation_NoCallbackSet_ProceedsWithoutBlocking()
+    public void RequestConfirmation_NoCallbackSet_FailsClosed()
     {
+        // Milestone 2: a missing confirmation callback is never consent.
         var session = NewSession();
 
         var result = session.RequestConfirmation("delete", 10);
 
-        Assert.True(result);
+        Assert.False(result);
     }
 
     [Fact]

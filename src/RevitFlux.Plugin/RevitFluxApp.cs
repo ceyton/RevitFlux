@@ -84,11 +84,14 @@ public class RevitFluxApp : IExternalApplication
             _session.ConfirmAction = (action, count, desc) =>
                 ConfirmationHelper.Confirm(action, count, desc, _session);
             _session.CriticalConfirmAction = ConfirmationHelper.ConfirmCritical;
+            // Keyed writes run once, also across a crash (unknown outcomes are kept to reconcile).
+            _session.Journal = new Core.Tasks.OutcomeJournal(Core.Tasks.OutcomeJournal.DefaultFile);
             _session.AutoModeChanged += OnAutoModeChanged;
             _session.AutoModeActivity += () => _statusPanel?.Refresh();
             var analyzer = new DocumentAnalyzer();
 
             _router = new CortexRouter(_session, analyzer);
+            _router.DescribeDocument = Threading.DocumentScope.Describe;
 
             var toolsAssembly = LoadToolsAssembly();
             if (toolsAssembly != null)
@@ -220,6 +223,8 @@ public class RevitFluxApp : IExternalApplication
             }
 
             if (activeDocument != null) _socketService.DocumentTitle = activeDocument.Title;
+            // A new connection: requests bound to the previous one never run on this one.
+            _session?.BumpConnectionGeneration();
             _socketService.Start();
 
             UpdateConnectionButtonIcon();
@@ -235,7 +240,12 @@ public class RevitFluxApp : IExternalApplication
     {
         _socketService?.Stop();
         // Approving without asking never outlives the connection it was given for.
-        if (_session != null) _session.AutoMode = false;
+        if (_session != null)
+        {
+            _session.AutoMode = false;
+            _session.Authority.RevokeAll("RevitFlux was turned off");
+            _session.BumpConnectionGeneration();
+        }
         UpdateConnectionButtonIcon();
         _statusPanel?.SetService(false, Port);
         ServiceStateChanged?.Invoke();
@@ -448,6 +458,8 @@ public class RevitFluxApp : IExternalApplication
     {
         try
         {
+            // Its token ends with it; nothing queued for it may run in another model.
+            _router?.OnDocumentClosed(args.Document);
             // A family or other background document closing must not stop the service.
             var active = ActiveDocument;
             if (active != null && !active.Equals(args.Document)) return;
@@ -507,6 +519,8 @@ public class RevitFluxApp : IExternalApplication
     {
         var doc = e.CurrentActiveView?.Document;
         if (doc == null || _router == null) return;
+        // Plans that depend on the view see the switch.
+        if (_session != null) _session.ActiveViewId = Threading.DocumentScope.ActiveViewOf(doc);
 
         // Only update if document changed
         var currentDoc = _session?.Store.Get<object>("activeDocument");

@@ -87,6 +87,9 @@ public sealed class TagView
     public Rect2? Crop { get; set; }
     /// <summary>The tag type of the example is loaded in this model.</summary>
     public bool TagTypeAvailable { get; set; } = true;
+    /// <summary>The open document's token: a plan made in one model never applies in another,
+    /// even a copy with the same element ids and unique ids.</summary>
+    public string DocumentToken { get; set; } = "";
 }
 
 public enum DoorTagStatus { Retained, Proposed, Unresolved, Skipped }
@@ -263,7 +266,7 @@ public static class DoorTagPlanner
     {
         var sb = new StringBuilder();
         string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
-        sb.Append("v:").Append(view.ViewId).Append('|').Append(view.Scale).Append('|').Append(view.Crop?.ToString() ?? "-").Append('|').Append(view.TagTypeAvailable);
+        sb.Append("doc:").Append(view.DocumentToken).Append("|v:").Append(view.ViewId).Append('|').Append(view.Scale).Append('|').Append(view.Crop?.ToString() ?? "-").Append('|').Append(view.TagTypeAvailable);
         sb.Append("|e:").Append(example.TagTypeId).Append('|').Append(F(example.OffsetX)).Append('|').Append(F(example.OffsetY))
           .Append('|').Append(example.Leader).Append('|').Append(F(example.Width)).Append('|').Append(F(example.Height))
           .Append('|').Append(string.Join(",", example.Families.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)));

@@ -6,6 +6,7 @@ using Newtonsoft.Json.Linq;
 using RevitFlux.Core.Execution;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Session;
+using RevitFlux.Core.Tasks;
 using RevitFlux.Core.Workflows;
 using RevitFlux.Tools.Utilities;
 
@@ -36,6 +37,7 @@ internal static class TagFromExample
         if (input["families"] is JArray families) example.Families = families.Select(f => f.ToString()).ToList();
 
         var snapshot = Read(doc, view, example);
+        snapshot.View.DocumentToken = session.DocumentToken ?? "";
         var plan = DoorTagPlanner.Plan(snapshot.View, example, snapshot.Doors.Values.Select(d => d.door), snapshot.Occupied);
 
         var approve = input["approve"] as JArray;
@@ -48,7 +50,19 @@ internal static class TagFromExample
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, approvalError,
                 context: new Dictionary<string, object> { ["current"] = Describe(plan, view, preview: true) });
 
-        if (!session.RequestConfirmation("tag doors like the example", items.Count,
+        // Authority: Inspect refuses, a delegated policy for tag_elements in this view may run it,
+        // otherwise the user reviews it now. Adding tags has no critical effect.
+        var scope = session.CurrentScope();
+        var decision = scope == null ? null : session.Authority.Decide(new ChangeRequest
+        {
+            Operation = "tag_elements", Scope = scope, Elements = items.Count,
+            PlanId = "door-tags:" + snapshot.View.ViewId, PlanRevision = 1, PlanDigest = plan.Digest
+        }, session.CurrentScope());
+        if (decision?.Verdict == AuthorityVerdict.Refused)
+            return CortexResult<object>.Fail(CortexErrorCode.PermissionDenied, decision.Reason);
+        if (decision?.Verdict == AuthorityVerdict.Allowed)
+            CallReport.Current?.NoteApproval(decision.Reason);
+        else if (!session.RequestConfirmation("tag doors like the example", items.Count,
                 $"{items.Count} door tag(s) in '{view.Name}', type {example.TagFamily}: {example.TagType}."))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Cancelled: nothing changed.");
 

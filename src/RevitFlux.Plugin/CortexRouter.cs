@@ -11,6 +11,7 @@ using RevitFlux.Core.Caching;
 using RevitFlux.Core.Discovery;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Security;
+using RevitFlux.Core.Tasks;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
 using RevitFlux.Plugin.Threading;
@@ -553,7 +554,31 @@ public class CortexRouter
 
         _session.Reinitialize(caps, locale ?? "en");
         _session.Store.Set("activeDocument", document);
+        _session.DocumentToken = DocumentTokens.TokenOf(document);
+        var (identity, viewId) = DescribeDocument?.Invoke(document) ?? ("", null);
+        _session.ModelIdentity = identity;
+        _session.ActiveViewId = viewId;
+        // Delegations bound to the previous model end here.
+        _session.Authority.ScopeChanged(_session.CurrentScope());
     }
+
+    /// <summary>The active document closed: nothing may be bound to it any more.</summary>
+    public void OnDocumentClosed(object document)
+    {
+        var wasActive = _session.DocumentToken != null && DocumentTokens.TokenOf(document) == _session.DocumentToken;
+        DocumentTokens.Closed(document);
+        if (!wasActive) return;
+        _session.DocumentToken = null;
+        _session.ActiveViewId = null;
+        _session.Authority.ScopeChanged(null);
+    }
+
+    /// <summary>Opaque per-open-document tokens: a copy with the same title or path never shares one.</summary>
+    public DocumentTokenTable DocumentTokens { get; } = new DocumentTokenTable((a, b) => a.Equals(b));
+
+/// <summary>Reads a document's durable identity and active view (set by the plugin, which
+    /// knows Revit types; the router stays loadable without RevitAPI).</summary>
+    public Func<object, (string identity, long? viewId)>? DescribeDocument { get; set; }
 
     public IReadOnlyList<string> GetAvailableToolNames()
     {
