@@ -152,4 +152,27 @@ public static class StandardTools
         var result = await revit.ExecuteAsync("project_brief", new JObject(), ct);
         return result.ToLean();
     }
+
+    [McpServerTool(Name = "model_index", ReadOnly = true), Description("What a change affects and why, from the model's index of elements and references (tags, hosts, dimensions, views, sheets, rooms, schedules). Each result has an evidence path: verified (stored reference), geometric (Revit's room/door inference) or possible (same category in a schedule). Built on first use; replies say how complete it is.")]
+    public static async Task<string> ModelIndex(
+        RevitConnectionManager revit,
+        [Description("status | build | impact | why. Default status")] string action = "status",
+        [Description("impact: element ids or UniqueIds that changed")] string[]? ids = null,
+        [Description("why: what changed (id or UniqueId)")] string? from = null,
+        [Description("why: what may be affected (id or UniqueId)")] string? to = null,
+        [Description("impact: steps to follow, 1-8. Default 5")] int? depth = null,
+        [Description("impact: weakest evidence to include: verified | geometric | possible (default)")] string? evidence = null,
+        [Description("build: seconds to spend now, 0.1-10; the rest continues while Revit is idle")] double? seconds = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject { ["action"] = action };
+        if (ids != null) p["ids"] = new JArray(ids);
+        if (from != null) p["from"] = from;
+        if (to != null) p["to"] = to;
+        if (depth != null) p["depth"] = depth;
+        if (evidence != null) p["evidence"] = evidence;
+        if (seconds != null) p["seconds"] = seconds;
+        var result = await revit.ExecuteAsync("model_index", p, ct);
+        return result.ToLean();
+    }
 }

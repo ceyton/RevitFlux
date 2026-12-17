@@ -5,10 +5,12 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Newtonsoft.Json.Linq;
 using RevitFlux.Core.Graphs;
+using RevitFlux.Core.Index;
 using RevitFlux.Core.Memory;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
+using RevitFlux.Tools.Index;
 using RevitFlux.Tools.Utilities;
 
 namespace RevitFlux.Tools.Project;
@@ -62,6 +64,7 @@ public class ProjectBriefTool : ICortexTool
             b.Runs.Add(changes);
         }
         b.IdOf = uid => doc.GetElement(uid) is { } e ? ToolHelpers.GetElementIdValue(e) : (long?)null;
+        AddDependentWork(doc, session, b);
         b.UnresolvedWrites = session.Journal?.Unresolved().Count ?? 0;
         try { b.Workflows = new GraphStore().List().OrderByDescending(g => g.ModifiedUtc).Select(g => g.Name).ToList(); }
         catch (Exception) { b.NotRead.Add("saved workflows"); }
@@ -81,6 +84,39 @@ public class ProjectBriefTool : ICortexTool
         }
         return CortexResult<object>.Ok(brief);
     }
+
+    /// <summary>
+    /// For runs whose inputs changed: which of their outputs depend on the change, with evidence
+    /// paths from the model index. The index is built here only when needed (a short budget; the
+    /// rest continues while Revit is idle) and the brief says when it is not complete.
+    /// </summary>
+    private static void AddDependentWork(Document doc, CortexSession session, BriefInputs b)
+    {
+        var token = session.DocumentToken;
+        if (string.IsNullOrEmpty(token)) return;
+        var registry = ModelIndexRegistry.Shared;
+        var index = registry.Find(token!);
+        var needed = b.Runs.Any(r => r.ChangedInputs.Count > 0);
+        if (index == null && !needed) return;
+        try
+        {
+            index = registry.Ensure(token!, new RevitIndexReader(doc), TimeSpan.FromMilliseconds(index == null ? FirstBuildMs : RefreshMs));
+        }
+        catch (Exception)
+        {
+            b.NotRead.Add("model index");
+            return;
+        }
+        var status = new JObject { ["elements"] = index.Count, ["complete"] = index.Complete };
+        if (!index.Complete) status["note"] = "still reading the model: dependent work may be missing; ask again shortly";
+        b.Index = status;
+        foreach (var r in b.Runs.Where(r => r.ChangedInputs.Count > 0))
+            b.Affected[r.Run.Id] = ProjectBrief.DependentWork(index, r, out _);
+    }
+
+    /// <summary>Time for a first index build inside the brief; the rest goes on in idle slices.</summary>
+    public const int FirstBuildMs = 1500;
+    public const int RefreshMs = 300;
 
     private static void ReadView(Document doc, BriefInputs b)
     {

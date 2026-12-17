@@ -27,6 +27,10 @@ public sealed class BriefInputs
     public List<string> Workflows { get; set; } = new List<string>();
     /// <summary>UniqueId → element id in this session (null when gone), for click-to-locate.</summary>
     public Func<string, long?> IdOf { get; set; } = _ => null;
+    /// <summary>Model index status when one is built (coverage of the evidence below).</summary>
+    public JObject? Index { get; set; }
+    /// <summary>Run id → outputs a changed input affects, each with its evidence path.</summary>
+    public Dictionary<string, List<JObject>> Affected { get; set; } = new Dictionary<string, List<JObject>>();
     /// <summary>What the brief could not read (coverage), said plainly.</summary>
     public List<string> NotRead { get; set; } = new List<string>();
 }
@@ -136,6 +140,13 @@ public static class ProjectBrief
                     AddIds(item, "inputsGone", r.MissingInputs, b.IdOf, keep, gone: true);
                     AddIds(item, "editedByHand", r.EditedOutputs, b.IdOf, keep);
                     AddIds(item, "outputsGone", r.MissingOutputs, b.IdOf, keep, gone: true);
+                    if (b.Affected.TryGetValue(r.Run.Id, out var affected) && affected.Count > 0)
+                    {
+                        var take = Math.Max(1, Math.Min(MaxIdsPerList, keep));
+                        var a = new JObject { ["count"] = affected.Count, ["items"] = new JArray(affected.Take(take)) };
+                        if (affected.Count > take) a["omitted"] = affected.Count - take;
+                        item["dependentWork"] = a;
+                    }
                     if (r.NotChecked > 0) item["notChecked"] = r.NotChecked;
                     if (r.EditedOutputs.Count > 0) item["keep"] = "edited outputs are kept: an update leaves them as they are";
                 }
@@ -144,6 +155,7 @@ public static class ProjectBrief
             if (b.Runs.Count > runs.Count) o["runsOmitted"] = b.Runs.Count - runs.Count;
             o["sinceLastRun"] = runs;
         }
+        if (b.Index != null) o["index"] = b.Index;
         if (b.UnresolvedWrites > 0) o["unresolvedWrites"] = b.UnresolvedWrites;
         if (b.Workflows.Count > 0)
             o["workflows"] = Cut(b.Workflows, keep, out var moreFlows) is var wf && moreFlows > 0 ? Append(wf, moreFlows) : new JArray(b.Workflows);
@@ -151,6 +163,31 @@ public static class ProjectBrief
         var next = Next(b, active);
         if (next.Count > 0) o["next"] = new JArray(next.Take(Math.Max(1, Math.Min(4, keep + 1))));
         return o;
+    }
+
+    /// <summary>
+    /// The verified run's outputs that a changed input affects, each with the shortest evidence
+    /// path from the index ("Tag [4001] tags Doors [3003]"). Outputs not reached are not listed:
+    /// only dependent work is flagged.
+    /// </summary>
+    public static List<JObject> DependentWork(Index.ModelIndex index, RunChanges changes, out bool complete)
+    {
+        complete = true;
+        var list = new List<JObject>();
+        var seeds = changes.ChangedInputs.Concat(changes.MissingInputs)
+            .Select(uid => index.IdOf(uid)).Where(id => id != null).Select(id => id!.Value).ToList();
+        var goneInputs = changes.MissingInputs.Count;
+        if (seeds.Count == 0 && goneInputs == 0) return list;
+        if (seeds.Count == 0) { complete = false; return list; }
+        var reached = Index.IndexQueries.Impact(index, seeds, out complete);
+        foreach (var uid in changes.Run.Outputs.Keys)
+        {
+            if (index.IdOf(uid) is not { } outId || !reached.TryGetValue(outId, out var path) || path.Steps.Count == 0) continue;
+            var o = path.ToJson(index);
+            o.AddFirst(new JProperty("id", outId));
+            list.Add(o);
+        }
+        return list.OrderByDescending(o => o["evidence"]!.ToString() == "verified").ThenBy(o => ((JArray)o["path"]!).Count).ToList();
     }
 
     private static List<string> Next(BriefInputs b, List<Decision> active)

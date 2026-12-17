@@ -113,6 +113,16 @@ public sealed class DocumentTokenTable
         }
     }
 
+    /// <summary>The token already issued to this document, or null (never issues one).</summary>
+    public string? Find(object doc)
+    {
+        lock (_lock)
+        {
+            foreach (var (d, t) in _open) if (_same(d, doc)) return t;
+            return null;
+        }
+    }
+
     /// <summary>The document closed: its token is gone for good.</summary>
     public void Closed(object doc)
     {

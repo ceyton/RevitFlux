@@ -132,7 +132,7 @@ public class RevitFluxApp : IExternalApplication
             // Subscribe the tool-result cache to model-change events. The watcher
             // bumps DocumentVersion and drops Document/Transaction entries so
             // cached reads can never outlive the model state they describe.
-            _cacheWatcher = new DocumentChangeWatcher(_session);
+            _cacheWatcher = new DocumentChangeWatcher(_session, doc => _router?.DocumentTokens.Find(doc));
             _cacheWatcher.Attach(application.ControlledApplication);
 
             // Capture UIApplication when Revit is idle (needed for ViewActivated hook)
@@ -508,8 +508,28 @@ public class RevitFluxApp : IExternalApplication
         }
     }
 
+    /// <summary>
+    /// One short slice of model-index work (about 25 ms) while Revit is idle, for the active
+    /// model only and only once a tool built its index. Asks for the next idle call at once
+    /// while work is left, so the index catches up without making Revit feel slow.
+    /// </summary>
+    private void RefreshIndex(Autodesk.Revit.UI.Events.IdlingEventArgs e)
+    {
+        try
+        {
+            var token = _session?.DocumentToken;
+            if (token == null) return;
+            if (Core.Index.ModelIndexRegistry.Shared.RefreshIdle(token)) e.SetRaiseWithoutDelay();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[RevitFlux] Index slice failed: {ex.Message}");
+        }
+    }
+
     private void OnIdling(object? sender, Autodesk.Revit.UI.Events.IdlingEventArgs e)
     {
+        RefreshIndex(e);
         if (_uiApplication != null) return;
         _uiApplication = sender as UIApplication;
 

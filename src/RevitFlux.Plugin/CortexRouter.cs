@@ -570,6 +570,7 @@ public class CortexRouter
         DocumentTokens.Closed(document);
         // An unsaved model's memory lives as long as the model is open.
         Core.Memory.ProjectMemory.Shared.DropSession(Core.Memory.ProjectIdentityRegistry.SessionKey(token));
+        Core.Index.ModelIndexRegistry.Shared.Closed(token);
         if (!wasActive) return;
         _session.DocumentToken = null;
         _session.ActiveViewId = null;

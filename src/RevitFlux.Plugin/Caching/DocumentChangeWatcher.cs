@@ -21,10 +21,15 @@ public class DocumentChangeWatcher : IDisposable
     private ControlledApplication? _attachedTo;
     private bool _disposed;
 
-    public DocumentChangeWatcher(CortexSession session)
+    private readonly Func<object, string?>? _tokenOf;
+
+    /// <param name="tokenOf">The open document's token (null for documents RevitFlux has not seen):
+    /// changes go to that model's index, when it has one.</param>
+    public DocumentChangeWatcher(CortexSession session, Func<object, string?>? tokenOf = null)
     {
         _session = session;
         _invalidator = new CacheInvalidator(session);
+        _tokenOf = tokenOf;
     }
 
     /// <summary>
@@ -69,6 +74,12 @@ public class DocumentChangeWatcher : IDisposable
                 $"[RevitFlux] Cache invalidation failed on DocumentChanged: {ex.Message}");
         }
 
+        try { ForwardToIndex(e); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[RevitFlux] Index update failed: {ex.Message}");
+        }
+
         var report = CallReport.Current;
         if (report == null) return;
         try { Record(report, e, _session.Store.Get<object>("activeDocument") as Document); }
@@ -76,6 +87,21 @@ public class DocumentChangeWatcher : IDisposable
         {
             System.Diagnostics.Trace.WriteLine($"[RevitFlux] Change report failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Read only: the changed ids go to the model's index, which reads them again in idle slices
+    /// (deletions leave at once, using what the index knew). Undo, redo and rolled-back preview
+    /// groups report their ids the same way, so the index follows them too.
+    /// </summary>
+    private void ForwardToIndex(DocumentChangedEventArgs e)
+    {
+        if (_tokenOf == null) return;
+        var doc = e.GetDocument();
+        var token = _tokenOf(doc);
+        if (token == null || Core.Index.ModelIndexRegistry.Shared.Find(token) == null) return;
+        Core.Index.ModelIndexRegistry.Shared.Changed(token,
+            e.GetAddedElementIds().Select(Id), e.GetModifiedElementIds().Select(Id), e.GetDeletedElementIds().Select(Id));
     }
 
     /// <summary>
@@ -144,7 +170,13 @@ public class DocumentChangeWatcher : IDisposable
 
     private void OnRevitDocumentSynchronized(object? sender, DocumentSynchronizedWithCentralEventArgs e)
     {
-        try { _invalidator.OnDocumentSynchronized(); }
+        try
+        {
+            _invalidator.OnDocumentSynchronized();
+            // Other people's changes arrive without a full list of ids: read the model again.
+            if (_tokenOf?.Invoke(e.Document) is { } token)
+                Core.Index.ModelIndexRegistry.Shared.Invalidate(token, "synchronized with central");
+        }
         catch (Exception ex)
         {
             System.Diagnostics.Trace.WriteLine(

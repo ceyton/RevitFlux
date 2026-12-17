@@ -96,9 +96,9 @@ consult `Authority` (door tagging), other writes keep their own confirmation.
 
 Tests now: 732 pass on R24 and R26, 0 skipped. Builds: sln R24/R26, Tools + Plugin R23, Plugin R27.
 
-## Milestone 3: project understanding (built and tested, not host-verified; index deferred)
+## Milestone 3: project understanding (built and tested, not host-verified)
 
-Built, with synthetic tests (40 new; 772 pass on Debug R24 and R26; sln R24/R26, Tools+Plugin R23, Plugin R27 build):
+Built, with synthetic tests (56 new; 788 pass on Debug R24 and R26; sln R24/R26, Tools+Plugin R23, Plugin R27 build):
 
 | Capability | Where | Evidence |
 |---|---|---|
@@ -110,6 +110,12 @@ Built, with synthetic tests (40 new; 772 pass on Debug R24 and R26; sln R24/R26,
 | Decisions: observed / inferred / rule / override, scope (levels, views by UniqueId, areas, categories, elements) and exceptions; precedence override > narrowest scope > newest, never a majority; observations are suggestions; only approved rules for unattended work; approve = critical dialog + revision check; edit clears approval; supersede keeps history; conflicts listed; export | `Core/Memory/Decisions.cs`, `DecisionActions.cs`, hidden tool `decisions` | west wing except accessible, precedence, outvote, conflicts, renamed view, approve/decline/changed-while-open, bad input changes nothing |
 | Verified runs: door-tag apply records inputs (doors) and outputs (tags) with geometric fingerprints (type, location, host, tagged element, link transform; not names or comments) | `Tools/Utilities/Fingerprint.cs`, `TagFromExample.RecordRun`, `Core/Memory/VerifiedRuns.cs` | Compare tests (changed input, hand-edited output, gone, budget never says unchanged) |
 | Project brief: view, level, phase, selection, units, links (not loaded, moved since last look), warnings, rules, notes, last audit, what changed since each verified run (ids to select; hand edits kept), unresolved writes, saved workflows, next steps; at most 4 KiB with omitted counts; one line in ServerInstructions | `Core/Memory/ProjectBrief.cs`, hidden tool `project_brief` | Brief_FitsIn4KiB_AndSaysWhatWasLeftOut, Brief_WarmBuild_IsFast (p95 < 250 ms, synthetic) |
+| Lazy model index per open model: elements and references (type, level, host, tags, dimensions, owner view, viewport and schedule placement, templates, door rooms, element room, room boundaries, scheduled category, phases, options); categories are nodes; ids are session handles, UniqueIds kept; never stored | `Core/Index/ModelIndex.cs`, `Tools/Index/RevitIndexReader.cs`, `ModelIndexRegistry` | ModelIndexTests |
+| Evidence: each relation is verified (stored reference), geometric (Revit's room inference) or possible (same category in a schedule); a path is as strong as its weakest step; a change spreads only along relations that carry it (never through a shared type, level or category to unrelated elements) | `RelationInfo`, `IndexQueries.Impact/Why` | Why_DoorToSheet_IsAVerifiedChain, Why_DoorToSchedule_IsOnlyPossible, Impact_DoesNotSpread..., Impact_SaysWhenItStoppedEarly |
+| Incremental updates: DocumentChanged ids (commits, undo, redo, rolled-back previews) go to the model's index read only; deletions leave at once using the old index and their referrers are read again; reads in idle slices of about 25 ms (Idling, SetRaiseWithoutDelay while work is left), changed elements first; a result read before a later change is dropped; sync with central rebuilds; failing reads counted; closing drops the index; overruns, coverage and progress in every reply | `DocumentChangeWatcher.ForwardToIndex`, `RevitFluxApp.RefreshIndex`, `IndexRefresher` | Deletion_UsesTheOldIndex, AResultReadBeforeALaterChange_IsDropped, UndoAndRedo, Slices_StopAtTheirBudget, Sync_Invalidates, AFailingRead, Registry_IsLazy |
+| `model_index` (hidden): status, build, impact (grouped by evidence, capped at 40 with omitted count), why (shortest evidence path) | `Tools/Index/ModelIndexTool.cs`, server wrapper | builds R24/R26 |
+| Brief: for each verified run with changed inputs, `dependentWork` lists exactly the outputs that depend on the change, with evidence paths; the index is built within 1.5 s when first needed and says when it is not complete | `ProjectBrief.DependentWork`, `ProjectBriefTool.AddDependentWork` | DependentWork_FlagsExactlyTheChangedDoorsTag |
+| Scale: synthetic 200,000-element index built in about 450 ms; warm brief with 300 rules and a 2,000-door run (12 moved) p50 9-11 ms, p95 11-13 ms, 1,535 bytes with verified evidence (target p95 < 250 ms, < 4 KiB) | WarmBrief_On200kElements test (net8, this machine) | test output |
 | Brief proof on synthetic data: scoped rule survives a restart, renamed view keeps it, one edited doorway and one moved link flagged with ids, a same-named project in another folder gets nothing | DecisionsAndBriefTests | Proof_RuleSurvivesRestart_DependentWorkFlagged_OtherProjectGetsNothing |
 
 Behaviour changes to tell the owner: memory files move to schema 2 on first write (a `.v1`
@@ -118,10 +124,13 @@ copy stays); unsaved models no longer share memory by title, even within one Rev
 `REVITFLUX_HOME` (default folder unchanged); ServerInstructions grew by one sentence.
 
 Not done in milestone 3:
-- Lazy per-model index and incremental updates (DocumentChanged): the brief reads live each time.
 - Fingerprints are recorded only by the door workflow; graph runs and audits do not yet record verified runs.
-- The brief's timing is synthetic; `Collect` on a large real model is not measured.
-- "Update keeps hand edits" is reported, not yet acted on (no update action).
+- Timings are synthetic. Not measured on a real model: reading one element (room boundaries are
+  the slowest), `AllIds` (one collector pass, not sliced), memory per 100k elements.
+- Links: link instances are indexed with their type; elements inside links are not, and a path
+  never crosses into a link. Views do not list the model elements they show (only view-specific
+  ones: tags, dimensions), so "which plans show this wall" is not a path yet.
+- "Update keeps hand edits" is reported, not acted on: it belongs to milestone 4 (repeated runs).
 
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
@@ -164,10 +173,15 @@ Not done in milestone 3:
    `sinceLastRun` lists the door under inputsChanged and the tag under editedByHand; ids select.
 17. Save the blank project to a temp folder (owner's yes) -> memory moves to the file key;
    Save As a second name -> brief says copy; `project_notes adopt` asks, then brings notes.
+18. `model_index build`, then `impact` on a door with a tag in a plan on a sheet -> the tag,
+   the plan, the viewport and the sheet (verified), the door schedule (possible); `why` door ->
+   sheet gives the four steps. Move the door: `status` shows it read again within a second.
+   Delete the tag: it leaves the index; undo: it comes back. Revit stays responsive while a
+   larger model builds (status shows progress; overruns 0 or few).
 
 ## Next concrete step
 
-Host-verify steps 8-17 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then milestone 3's lazy index (DocumentChanged, incremental) and
-the M2 leftovers (revision/selection dependencies at write time; graph nodes through the
-shared action path), then milestone 4.
+Host-verify steps 8-18 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then the M2 leftovers (revision/selection dependencies at write time;
+graph nodes through the shared action path), then milestone 4 (Live as preview, repeated
+runs that keep hand edits).
