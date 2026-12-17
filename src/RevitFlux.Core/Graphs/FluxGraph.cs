@@ -197,8 +197,9 @@ public sealed class GraphNode
     /// <summary>added: elements the call created. modified: existing elements it changed. result: its reply.</summary>
     public static readonly string[] ToolOutputs = { "added", "modified", "result" };
 
-    /// <summary>ids: elements a reading tool found. result: its reply.</summary>
-    public static readonly string[] ReadOutputs = { "ids", "result" };
+    /// <summary>ids: elements a reading tool matched. related: elements nested in those records
+    /// (a door's level or host), never mixed into ids. result: its reply.</summary>
+    public static readonly string[] ReadOutputs = { "ids", "related", "result" };
 
     public static PortType OutputType(NodeKind kind, string port) => kind switch
     {

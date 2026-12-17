@@ -40,7 +40,30 @@ public class GetRoomOpeningsTool : ICortexTool
 
         try
         {
-            Phase phase = doc.Phases.Cast<Phase>().Last();
+            // A door finds its rooms only in the phase they exist in: the requested phase, else
+            // each room's own phase, else the active view's, else the last one.
+            var phases = doc.Phases.Cast<Phase>().ToList();
+            if (phases.Count == 0)
+                return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "The model has no phases");
+            long? requestedPhase = input["phaseId"]?.Value<long?>();
+            var phaseName = input["phaseName"]?.Value<string>();
+            if (requestedPhase == null && !string.IsNullOrWhiteSpace(phaseName))
+            {
+                var named = phases.FirstOrDefault(ph => ph.Name.Equals(phaseName, StringComparison.OrdinalIgnoreCase));
+                if (named == null)
+                    return CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
+                        $"No phase named '{phaseName}'. Phases: {string.Join(", ", phases.Select(ph => ph.Name))}");
+                requestedPhase = GetElementIdValue(named.Id);
+            }
+            var viewPhaseId = doc.ActiveView?.get_Parameter(BuiltInParameter.VIEW_PHASE)?.AsElementId();
+            long? viewPhase = viewPhaseId == null || viewPhaseId == ElementId.InvalidElementId ? null : GetElementIdValue(viewPhaseId);
+            var lastPhase = GetElementIdValue(phases.Last().Id);
+            Phase PhaseOf(long id) => phases.FirstOrDefault(ph => GetElementIdValue(ph.Id) == id) ?? phases.Last();
+            long? RoomPhase(Room r)
+            {
+                var id = r.get_Parameter(BuiltInParameter.ROOM_PHASE_ID)?.AsElementId();
+                return id == null || id == ElementId.InvalidElementId ? null : GetElementIdValue(id);
+            }
 
             // Resolve target rooms
             List<Room> targetRooms;
@@ -97,11 +120,16 @@ public class GetRoomOpeningsTool : ICortexTool
             var roomDoors   = targetRooms.ToDictionary(r => GetElementIdValue(r.Id), _ => new List<FamilyInstance>());
             var roomWindows = targetRooms.ToDictionary(r => GetElementIdValue(r.Id), _ => new List<FamilyInstance>());
 
-            if (includeDoors)
-                MapOpeningsToRooms(doc, BuiltInCategory.OST_Doors, phase, roomIdSet, roomDoors);
-
-            if (includeWindows)
-                MapOpeningsToRooms(doc, BuiltInCategory.OST_Windows, phase, roomIdSet, roomWindows);
+            var byPhase = PhaseChoice.Group(targetRooms, RoomPhase, requestedPhase, viewPhase, lastPhase);
+            var roomPhaseOf = new Dictionary<long, Phase>();
+            foreach (var group in byPhase)
+            {
+                var phase = PhaseOf(group.Key);
+                var ids = new HashSet<long>(group.Value.Select(r => GetElementIdValue(r.Id)));
+                foreach (var id in ids) roomPhaseOf[id] = phase;
+                if (includeDoors) MapOpeningsToRooms(doc, BuiltInCategory.OST_Doors, phase, ids, roomDoors);
+                if (includeWindows) MapOpeningsToRooms(doc, BuiltInCategory.OST_Windows, phase, ids, roomWindows);
+            }
 
             // Build results
             var results = new List<object>();
@@ -111,6 +139,7 @@ public class GetRoomOpeningsTool : ICortexTool
             foreach (var room in targetRooms)
             {
                 var rid = GetElementIdValue(room.Id);
+                var phase = roomPhaseOf[rid];
                 var allDoors   = roomDoors[rid];
                 var allWindows = roomWindows[rid];
                 var doors   = allDoors.Take(maxElementsPerRoom).ToList();
@@ -126,6 +155,8 @@ public class GetRoomOpeningsTool : ICortexTool
                     roomNumber = room.get_Parameter(BuiltInParameter.ROOM_NUMBER)?.AsString() ?? "",
                     level      = room.Level?.Name ?? "",
                     area       = Math.Round(room.Area * 0.09290304, 2), // sq ft → sq m
+                    phase      = phase.Name,
+                    phaseSource = PhaseChoice.Resolve(requestedPhase, RoomPhase(room), viewPhase, lastPhase).source,
                     roomParameters  = includeRoomParams ? ExtractParams(room, parameterNames) : null,
                     doorCount  = allDoors.Count,
                     doors      = includeDoors ? doors.Select(d => BuildOpeningInfo(d, phase, typeCache, includeElementParams, parameterNames)).ToList() : null,

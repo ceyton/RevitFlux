@@ -164,6 +164,32 @@ public class AuditModelTool : ICortexTool
             }
         }
 
+        // A value that lives on the type changes every instance of that type, also ones outside
+        // what was audited: resolved here, before approval, and only applied when asked for.
+        var typeWide = TypeWideSets(doc, actions, rules);
+        var allowTypeEdits = input["allowTypeEdits"]?.Value<bool?>() ?? false;
+        if (typeWide.Count > 0 && !allowTypeEdits)
+        {
+            var skip = new HashSet<FixAction>(typeWide.SelectMany(t => t.actions));
+            actions = actions.Where(a => !skip.Contains(a)).ToList();
+            notes.Add($"{skip.Count} change{(skip.Count == 1 ? "" : "s")} would set a type parameter, which changes " +
+                      $"{typeWide.Sum(t => t.instances)} instance(s) of {typeWide.Count} type(s): left out. Pass allowTypeEdits true to include them.");
+        }
+        else if (typeWide.Count > 0)
+        {
+            // One change per type, not one per instance that pointed at it.
+            var seenTypes = new HashSet<long>();
+            var keep = new HashSet<FixAction>();
+            foreach (var t in typeWide) if (seenTypes.Add(t.typeId)) keep.Add(t.actions[0]);
+            var drop = new HashSet<FixAction>(typeWide.SelectMany(t => t.actions).Where(a => !keep.Contains(a)));
+            actions = actions.Where(a => !drop.Contains(a)).ToList();
+        }
+        var typeWideReport = typeWide.Count == 0 ? null : typeWide.Select(t => new
+        {
+            typeId = t.typeId, type = t.typeName, parameter = t.parameter,
+            instances = t.instances, outsideAudit = t.outside
+        }).ToList();
+
         object Preview(IEnumerable<FixAction> list) => list.Take(100).Select(a => new
         {
             rule = a.Rule, id = a.Id, kind = a.Kind, parameter = a.Parameter,
@@ -178,6 +204,7 @@ public class AuditModelTool : ICortexTool
                 byRule = actions.GroupBy(a => a.Rule).ToDictionary(g => g.Key, g => g.Count()),
                 preview = Preview(actions),
                 previewOmitted = actions.Count > 100 ? actions.Count - 100 : (int?)null,
+                typeWide = typeWideReport,
                 notes = notes.Count > 0 ? notes : null,
                 next = actions.Count > 0 ? "Run again with dryRun false to apply (one undo step)" : null
             });
@@ -192,8 +219,9 @@ public class AuditModelTool : ICortexTool
         var done = 0;
         using (var tx = new Transaction(doc, "RevitFlux: Fix to standard"))
         {
-            TransactionFailureHandling.SuppressWarnings(tx);
-            tx.Start();
+            var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
+            if (tx.Start() != TransactionStatus.Started)
+                return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed, "Revit did not start the change; nothing changed.");
             var templates = new Lazy<Dictionary<string, ElementId>>(() => new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()
                 .Where(v => v.IsTemplate).GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase));
             foreach (var a in actions)
@@ -215,11 +243,17 @@ public class AuditModelTool : ICortexTool
                 return CortexResult<object>.Fail(CortexErrorCode.Unknown, "Nothing could be changed; rolled back. First problems: " +
                     string.Join("; ", failed.Take(3).Select(f => JObject.FromObject(f)["error"])));
             }
-            tx.Commit();
+            // Counted changes are only true once Revit has kept them.
+            var status = tx.Commit();
+            if (status != TransactionStatus.Committed)
+                return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
+                    $"Revit did not keep the changes ({status}): nothing changed. {TransactionFailureHandling.Describe(txFailures)}",
+                    suggestion: "Fix the reported model errors and retry.");
         }
         return ToolHelpers.OkLean(new
         {
             changed = done,
+            typeWide = typeWideReport,
             failed = failed.Count > 0 ? failed.Take(30).ToList() : null,
             failedOmitted = failed.Count > 30 ? failed.Count - 30 : (int?)null,
             notes = notes.Count > 0 ? notes : null,
@@ -400,6 +434,42 @@ public class AuditModelTool : ICortexTool
     }
 
     /// <summary>The element's parameter by name, else its type's.</summary>
+    /// <summary>Set actions whose parameter lives on the type, grouped by type, with every
+    /// instance of that type in the model and how many of them the audit did not list.</summary>
+    private static List<(long typeId, string typeName, string parameter, int instances, int outside, List<FixAction> actions)> TypeWideSets(
+        Document doc, List<FixAction> actions, Dictionary<string, StandardRule> rules)
+    {
+        var found = new List<(long typeId, string typeName, string parameter, List<FixAction> actions)>();
+        foreach (var a in actions)
+        {
+            if (a.Kind != "set" || a.Parameter == null || rules[a.Rule].Target == "worksets") continue;
+            var e = doc.GetElement(ToolHelpers.ToElementId(a.Id));
+            if (e == null || e is ElementType || e.LookupParameter(a.Parameter) != null) continue;
+            var typeId = e.GetTypeId();
+            if (typeId == ElementId.InvalidElementId || doc.GetElement(typeId) is not ElementType type || type.LookupParameter(a.Parameter) == null) continue;
+            var key = ToolHelpers.GetElementIdValue(typeId);
+            var i = found.FindIndex(f => f.typeId == key && f.parameter == a.Parameter);
+            if (i < 0) found.Add((key, type.Name, a.Parameter, new List<FixAction> { a }));
+            else found[i].actions.Add(a);
+        }
+        if (found.Count == 0) return new List<(long, string, string, int, int, List<FixAction>)>();
+        var wanted = new HashSet<long>(found.Select(f => f.typeId));
+        var instances = new Dictionary<long, List<long>>();
+        foreach (var e in new FilteredElementCollector(doc).WhereElementIsNotElementType())
+        {
+            var t = ToolHelpers.GetElementIdValue(e.GetTypeId());
+            if (!wanted.Contains(t)) continue;
+            if (!instances.TryGetValue(t, out var list)) instances[t] = list = new List<long>();
+            list.Add(ToolHelpers.GetElementIdValue(e.Id));
+        }
+        return found.Select(f =>
+        {
+            var all = instances.TryGetValue(f.typeId, out var l) ? l : new List<long>();
+            var listed = new HashSet<long>(f.actions.Select(a => a.Id));
+            return (f.typeId, f.typeName, f.parameter, all.Count, all.Count(id => !listed.Contains(id)), f.actions);
+        }).ToList();
+    }
+
     private static Parameter? FindParameter(Document doc, Element e, string name)
     {
         var p = e.LookupParameter(name);

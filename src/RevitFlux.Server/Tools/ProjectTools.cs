@@ -357,11 +357,15 @@ public static class ProjectTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "tag_elements"), Description("Tag elements in a view with tagTypeId or their category's loaded tag. Skips elements already tagged there. Rooms: tag_rooms.")]
+    [McpServerTool(Name = "tag_elements"), Description("Tag elements in a view with tagTypeId or their category's loaded tag. Skips elements already tagged there. Rooms: tag_rooms. exampleTagId: plan the view's doors like that tag (preview), then apply with planDigest + approve.")]
     public static async Task<string> TagElements(
         RevitConnectionManager revit,
-        [Description("Element ids, at most 1000")] long[] elementIds,
+        [Description("Element ids, at most 1000")] long[]? elementIds = null,
         [Description("View id; default the active view")] long? viewId = null,
+        [Description("A tag placed the way the user wants: plan the untagged doors like it")] long? exampleTagId = null,
+        [Description("With exampleTagId: the planDigest of the preview the user approved")] string? planDigest = null,
+        [Description("With exampleTagId: door ids the user approved")] long[]? approve = null,
+        [Description("With exampleTagId: false applies the approved doors. Default true")] bool? dryRun = null,
         [Description("Tag type id; default the category's tag")] long? tagTypeId = null,
         [Description("Offset from the element [right, up] mm in the view")] double[]? offset = null,
         [Description("Add a leader")] bool? leader = null,
@@ -369,8 +373,13 @@ public static class ProjectTools
         [Description("Skip elements already tagged in the view. Default true")] bool? skipTagged = null,
         CancellationToken ct = default)
     {
-        var p = new JObject { ["elementIds"] = new JArray(elementIds.Cast<object>().ToArray()) };
+        var p = new JObject();
+        if (elementIds != null) p["elementIds"] = new JArray(elementIds.Cast<object>().ToArray());
         if (viewId != null) p["viewId"] = viewId;
+        if (exampleTagId != null) p["exampleTagId"] = exampleTagId;
+        if (planDigest != null) p["planDigest"] = planDigest;
+        if (approve != null) p["approve"] = new JArray(approve.Cast<object>().ToArray());
+        if (dryRun != null) p["dryRun"] = dryRun;
         if (tagTypeId != null) p["tagTypeId"] = tagTypeId;
         if (offset != null) p["offset"] = new JArray(offset.Cast<object>().ToArray());
         if (leader != null) p["leader"] = leader;

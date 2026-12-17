@@ -102,7 +102,7 @@ public class NodeLibraryTests
         Assert.Equal(new long[] { 7, 8 }, calls[0].args["elementIds"]!.Select(t => t.Value<long>()));
         Assert.Equal(new long[] { 7, 8 }, calls[1].args["elementIds"]!.Select(t => t.Value<long>()));
         Assert.Equal("Found 2", run.Nodes[find.Id].Message);
-        Assert.Equal(new[] { "ids", "result" }, find.OutputNames());
+        Assert.Equal(new[] { "ids", "related", "result" }, find.OutputNames());
     }
 
     [Fact]

@@ -222,7 +222,7 @@ public static class NodeLibrary
         T(Modify, "Change type", "Give elements another type", "", "change_element_type",
             @"{""elementIds"":[],""targetTypeName"":""""}", "swap type family");
         T(Modify, "Delete", "Delete elements (asks first)", "", "delete_element",
-            @"{""elementIds"":[],""dryRun"":false}", "remove erase");
+            @"{""elementIds"":[]}", "remove erase");
 
         // Views and annotation
         T(Annotate, "Tag", "Tag elements in the active view", "", "tag_elements",

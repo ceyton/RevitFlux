@@ -283,6 +283,7 @@ public sealed class GraphEvaluator
         {
             var found = FoundIds(results);
             state.Outputs["ids"] = found;
+            state.Outputs["related"] = RelatedIds(results);
             state.Message = found.Count == 0 ? "Found nothing" : $"Found {found.Count}" + (count > 1 ? $" · {count} runs" : "");
         }
         else state.Message = Describe(added.Count, modified.Count, count);
@@ -293,47 +294,67 @@ public sealed class GraphEvaluator
         { "id", "elementId", "elementIds", "ids", "createdElementIds", "createdIds", "newIds" };
 
     /// <summary>
-    /// The element ids in a reply: values of id fields (id, elementId, elementIds, ...) at any
-    /// depth, and the id column of a table {columns, rows}. Each id once, in order.
+    /// The matched element ids in a reply: the id fields (id, elementId, elementIds, ...) of the
+    /// records a reply lists, and the id column of a table {columns, rows}. A record is an object
+    /// with an id field; objects nested inside a record (its level, host, room) are related
+    /// elements, not matches: see <see cref="RelatedIds"/>. Each id once, in order, exact (no
+    /// floating-point round trip).
     /// </summary>
-    public static JArray FoundIds(JToken? reply)
+    public static JArray FoundIds(JToken? reply) => Collect(reply, related: false);
+
+    /// <summary>Ids of records nested inside matched records (a door's level or host), each once.</summary>
+    public static JArray RelatedIds(JToken? reply) => Collect(reply, related: true);
+
+    private static JArray Collect(JToken? reply, bool related)
     {
         var seen = new HashSet<long>();
+        var matched = new HashSet<long>();
         var ids = new JArray();
-        void Add(JToken? t)
+        var nested = new List<long>();
+        void Add(JToken? t, bool inside)
         {
             switch (t)
             {
-                case JArray a: foreach (var x in a) Add(x); break;
+                case JArray a: foreach (var x in a) Add(x, inside); break;
                 case JValue v when v.Type == JTokenType.Integer:
                     var n = v.Value<long>();
-                    if (n > 0 && seen.Add(n)) ids.Add(n);
+                    if (n <= 0) break;
+                    if (inside) nested.Add(n);
+                    else if (seen.Add(n)) { ids.Add(n); matched.Add(n); }
                     break;
             }
         }
-        void Walk(JToken? t)
+        // One element's record carries a single id; plural id lists describe a collection.
+        bool IsRecord(JObject o) => o["id"] is JValue || o["elementId"] is JValue;
+        void Walk(JToken? t, bool inside)
         {
             switch (t)
             {
                 case JArray a:
-                    foreach (var x in a) Walk(x);
+                    foreach (var x in a) Walk(x, inside);
                     break;
                 case JObject o:
                     if (o["columns"] is JArray columns && o["rows"] is JArray rows)
                     {
                         var at = columns.Select(c => c.ToString()).ToList().FindIndex(c => IdFields.Contains(c));
-                        if (at >= 0) foreach (var row in rows.OfType<JArray>()) if (row.Count > at) Add(row[at]);
+                        if (at >= 0) foreach (var row in rows.OfType<JArray>()) if (row.Count > at) Add(row[at], inside);
                     }
+                    // Everything below a record belongs to that record: it is related, not matched.
+                    var below = inside || IsRecord(o);
                     foreach (var p in o.Properties())
                     {
-                        if (IdFields.Contains(p.Name)) Add(p.Value);
-                        else if (p.Value is JObject or JArray) Walk(p.Value);
+                        if (IdFields.Contains(p.Name)) Add(p.Value, inside);
+                        else if (p.Value is JObject or JArray) Walk(p.Value, below);
                     }
                     break;
             }
         }
-        Walk(reply);
-        return ids;
+        Walk(reply, false);
+        if (!related) return ids;
+        var result = new JArray();
+        var once = new HashSet<long>();
+        foreach (var n in nested) if (!matched.Contains(n) && once.Add(n)) result.Add(n);
+        return result;
     }
 
     private static string Describe(int added, int modified, int runs)
@@ -356,7 +377,13 @@ public sealed class GraphEvaluator
             switch (t)
             {
                 case JArray a: foreach (var x in a) Add(x); break;
-                case JValue v when v.Type is JTokenType.Integer or JTokenType.Float: ids.Add((long)Math.Round(v.Value<double>())); break;
+                // Integers stay exact; a double cannot hold every 64-bit id.
+                case JValue v when v.Type == JTokenType.Integer: ids.Add(v.Value<long>()); break;
+                case JValue v when v.Type == JTokenType.Float:
+                    var d = v.Value<double>();
+                    if (d != Math.Floor(d)) throw new ArgumentException($"{d} is not an element id");
+                    ids.Add((long)d);
+                    break;
                 case JValue v when v.Type == JTokenType.String && long.TryParse(v.Value<string>(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n): ids.Add(n); break;
             }
         }

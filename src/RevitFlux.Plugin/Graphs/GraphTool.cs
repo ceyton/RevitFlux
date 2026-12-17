@@ -31,8 +31,10 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
     private readonly GraphStore _store;
 
     /// <summary>Elements the last run of each graph created, by graph key, so the next run can replace them.</summary>
-    private readonly Dictionary<string, (string document, List<long> ids)> _lastRuns =
-        new Dictionary<string, (string, List<long>)>(StringComparer.OrdinalIgnoreCase);
+    /// <summary>What each graph key's last run created, by UniqueId (numeric ids are only
+    /// handles for this session). Memory only: Keep (bake) releases them.</summary>
+    private readonly Dictionary<string, (string document, List<string> uniqueIds)> _lastRuns =
+        new Dictionary<string, (string, List<string>)>(StringComparer.OrdinalIgnoreCase);
 
     public GraphTool(CortexRouter router, GraphStore? store = null)
     {
@@ -271,7 +273,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         var key = input["key"]?.Value<string>() ?? input["name"]?.Value<string>() ?? "";
         var had = _lastRuns.TryGetValue(key, out var last);
         _lastRuns.Remove(key);
-        return CortexResult<object>.Ok(new JObject { ["kept"] = had ? last.ids.Count : 0 });
+        return CortexResult<object>.Ok(new JObject { ["kept"] = had ? last.uniqueIds.Count : 0 });
     }
 
     /// <summary>
@@ -307,16 +309,30 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
                 if (replace && _lastRuns.TryGetValue(key, out var last) && last.document == docKey)
                 {
                     var fromCanvas = key.StartsWith(CanvasToken, StringComparison.Ordinal);
-                    var count = last.ids.Count(id => DocumentChangeWatcher.Exists(doc, id));
-                    if (!fromCanvas && count > 0 && !session.RequestConfirmation(
-                            $"replace what the last run of '{graph.Name}' created", count,
-                            "Deletes the elements the previous run of this graph created, then runs it again."))
+                    // Probe what deleting the last outputs would take with it: anything the
+                    // graph did not create (a tag or dimension added by hand) is collateral.
+                    var plan = ReplacePlan.Make(last.uniqueIds, u => doc.GetElement(u) != null, present =>
+                    {
+                        var ids = present.Select(u => doc.GetElement(u)!.Id).ToList();
+                        var removed = DeleteProbe.Run(doc, ids, keep: false, out _);
+                        return removed.Select(id => doc.GetElement(id)?.UniqueId).Where(u => u != null)!;
+                    });
+                    // The canvas replaces its own outputs without asking; collateral always asks.
+                    if (plan.Present.Count > 0 && (!fromCanvas || plan.NeedsReview) && !session.RequestConfirmation(
+                            plan.NeedsReview
+                                ? $"replace the last run of '{graph.Name}' and delete {plan.Collateral.Count} element(s) it did not create"
+                                : $"replace what the last run of '{graph.Name}' created",
+                            plan.Present.Count + plan.Collateral.Count,
+                            plan.NeedsReview
+                                ? $"Deleting the {plan.Present.Count} previous output(s) also removes {plan.Collateral.Count} element(s) that depend on them (for example tags or dimensions added by hand)."
+                                : "Deletes the elements the previous run of this graph created, then runs it again."))
                     {
                         group.RollBack();
-                        return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Cancelled by the user",
+                        return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Cancelled: nothing changed",
                             "Pass replace:false to keep the last run's elements and add new ones.");
                     }
-                    replaced = DeleteExisting(doc, last.ids);
+                    replaced = DeleteExisting(doc, plan.Present, out var deleteError);
+                    if (deleteError != null) throw new InvalidOperationException($"Replacing the last run failed: {deleteError}");
                 }
                 var evaluator = new GraphEvaluator((node, args) => RunNode(node, args, session, report, doc)) { Muted = muted };
                 run = evaluator.Run(graph);
@@ -335,7 +351,8 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
             else group.RollBack();
         }
 
-        if (run.Success && run.Added.Count > 0) _lastRuns[key] = (docKey, run.Added.ToList());
+        if (run.Success && run.Added.Count > 0)
+            _lastRuns[key] = (docKey, run.Added.Select(id => doc.GetElement(ToId(id))?.UniqueId).Where(u => u != null).Select(u => u!).ToList());
         else if (run.Success && replaced > 0) _lastRuns.Remove(key);
 
         var result = new JObject
@@ -406,22 +423,16 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         return CortexResult<object>.Ok(result);
     }
 
-    private static int DeleteExisting(Document doc, List<long> ids)
+    /// <summary>Deletes the previous outputs (with what depends on them, already approved) and
+    /// returns how many of the outputs are actually gone. error is set when Revit refused.</summary>
+    private static int DeleteExisting(Document doc, IReadOnlyList<string> uniqueIds, out string? error)
     {
-        var existing = ids.Where(id => DocumentChangeWatcher.Exists(doc, id)).Select(ToId).ToList();
-        if (existing.Count == 0) return 0;
-        using var t = new Transaction(doc, "RevitFlux: Replace the last run");
-        t.Start();
-        var deleted = 0;
-        foreach (var id in existing)
-        {
-            // One by one: an element the user deleted or that went with another is skipped.
-            if (doc.GetElement(id) == null) continue;
-            try { doc.Delete(id); deleted++; }
-            catch (Autodesk.Revit.Exceptions.ArgumentException) { }
-        }
-        t.Commit();
-        return deleted;
+        error = null;
+        var ids = uniqueIds.Select(u => doc.GetElement(u)?.Id).Where(id => id != null).Select(id => id!).ToList();
+        if (ids.Count == 0) return 0;
+        DeleteProbe.Run(doc, ids, keep: true, out error);
+        if (error != null) return 0;
+        return uniqueIds.Count(u => doc.GetElement(u) == null);
     }
 
     private static ElementId ToId(long id) =>
@@ -436,6 +447,10 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         var name = node.Tool!;
         if (name is "graph" or "send_code_to_revit")
             return ToolOutcome.Fail(name == "graph" ? "A graph cannot run another graph" : "Scripts cannot run inside a graph: call send_code_to_revit directly");
+        // A graph run applies: a node's recorded dryRun never turns it into a silent preview,
+        // and a node that cannot apply here is refused, never run in another mode.
+        args = PreviewPolicy.ForMode(name, args, _router.IsToolReadOnly(name), CallMode.Apply, out var modeError);
+        if (modeError != null) return ToolOutcome.Fail($"{name}: {modeError}");
         var problem = _router.BatchProblem(name, args, out var tool);
         if (problem != null) return ToolOutcome.Fail($"{name}: {problem}");
         if (report != null) report.Tool = name;

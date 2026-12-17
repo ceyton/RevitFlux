@@ -32,6 +32,14 @@ public class RevitThreadDispatcher
             report.Document = DocumentKey(doc);
             if (report.HasChanges) report.Verify(id => Caching.DocumentChangeWatcher.Exists(doc, id));
         };
+        _queue.Around = (request, execute) =>
+        {
+            var name = request.Tool.Name;
+            if (IsReadOnly?.Invoke(name) == true) return execute();
+            if (PreviewPolicy.Resolve(name, request.Input, readOnlyTool: false).Mode != CallMode.Preview) return execute();
+            if (request.Session.Store.Get<object>("activeDocument") is not Autodesk.Revit.DB.Document doc) return execute();
+            return PreviewSandbox.Run(doc, execute);
+        };
         _externalEvent = externalEvent;
         _journalPath = journalPath;
     }

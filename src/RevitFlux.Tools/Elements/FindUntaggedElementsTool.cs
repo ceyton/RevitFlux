@@ -47,7 +47,8 @@ public class FindUntaggedElementsTool : ICortexTool
         if (categoriesToken == null && input["category"]?.Type == JTokenType.String)
             categoriesToken = new JArray(input["category"]!.ToString());
         var viewIdToken = input["viewId"]?.Value<long?>();
-        var limit = input["limit"]?.Value<int>() ?? 500;
+        var limit = input["limit"]?.Value<int>() ?? Paging.DefaultLimit;
+        var offset = input["offset"]?.Value<int>() ?? 0;
 
         try
         {
@@ -136,9 +137,11 @@ public class FindUntaggedElementsTool : ICortexTool
             }
 
             // ── Find untagged elements in target categories ────────────────
-            // Collect one extra beyond limit to detect truncation (mirrors fork pattern)
-            var allUntagged = new List<object>();
+            // Every match is counted; only the requested page is returned. Sorted by id, so
+            // the pages of an unchanged model are the same on every call.
+            var matches = new List<(long id, string name, string category)>();
             int totalChecked = 0;
+            var seen = new HashSet<long>();
 
             foreach (var category in builtInCategories)
             {
@@ -154,25 +157,12 @@ public class FindUntaggedElementsTool : ICortexTool
 #else
                     long elementIdValue = element.Id.IntegerValue;
 #endif
-                    if (!taggedElementIds.Contains(elementIdValue))
-                    {
-                        // Collect up to limit+1 so we can detect truncation
-                        if (allUntagged.Count <= limit)
-                        {
-                            allUntagged.Add(new
-                            {
-                                elementId = elementIdValue,
-                                name = element.Name,
-                                category = element.Category?.Name ?? "Unknown"
-                            });
-                        }
-                    }
+                    if (!taggedElementIds.Contains(elementIdValue) && seen.Add(elementIdValue))
+                        matches.Add((elementIdValue, element.Name, element.Category?.Name ?? "Unknown"));
                 }
             }
 
-            bool isTruncated = allUntagged.Count > limit;
-            var returnedElements = isTruncated ? allUntagged.Take(limit).ToList() : allUntagged;
-
+            var page = Paging.Cut(matches, m => m.id, offset, limit);
             return CortexResult<object>.Ok(new
             {
 #if REVIT2024_OR_GREATER
@@ -182,9 +172,15 @@ public class FindUntaggedElementsTool : ICortexTool
 #endif
                 viewName = targetView.Name,
                 totalElementsChecked = totalChecked,
-                untaggedCount = returnedElements.Count,
-                truncated = isTruncated,
-                untaggedElements = returnedElements
+                taggedCount = taggedElementIds.Count,
+                matched = page.Matched,
+                returned = page.Returned,
+                remaining = page.Remaining,
+                offset = page.Offset,
+                nextOffset = page.NextOffset,
+                truncated = page.Truncated,
+                matchDigest = page.Digest,
+                untaggedElements = page.Items.Select(m => new { elementId = m.id, name = m.name, category = m.category }).ToList()
             });
         }
         catch (Exception ex)

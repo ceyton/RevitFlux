@@ -20,7 +20,7 @@ public class TagElementsTool : ICortexTool
     public string Category => "Annotations";
     public bool RequiresDocument => true;
     public bool IsDynamic => false;
-    public string Description => "Tag elements in a view: tag type, offset, leader, orientation; skips elements already tagged.";
+    public string Description => "Tag elements in a view: tag type, offset, leader, orientation; skips elements already tagged. With exampleTagId: plan doors like the example, then apply an approved plan.";
 
     private const int MaxElements = 1000;
     private const int MaxListed = 20;
@@ -30,6 +30,13 @@ public class TagElementsTool : ICortexTool
         var doc = session.Store.Get<object>("activeDocument") as Document;
         if (doc == null)
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "No active document in session");
+
+        // Tag like an approved example: plan, review, apply only what was approved, verify.
+        if (input["exampleTagId"] != null)
+        {
+            try { return TagFromExample.Execute(doc, input, session); }
+            catch (Exception ex) { return CortexResult<object>.Fail(CortexErrorCode.Unknown, $"tag_elements from example failed: {ex.Message}"); }
+        }
 
         var ids = input["elementIds"]?.ToObject<List<long>>() ?? new List<long>();
         if (ids.Count == 0)
@@ -124,6 +131,9 @@ public class TagElementsTool : ICortexTool
 
         return CortexResult<object>.Ok(new
         {
+            // Some elements failed: the tags made are kept, but this is not a full success.
+            success = failedCount > 0 ? false : (bool?)null,
+            outcome = failedCount > 0 ? (tagIds.Count > 0 ? "partial" : "failed") : null,
             tagged = tagIds.Count,
             tagIds,
             alreadyTagged = skipped > 0 ? skipped : (int?)null,

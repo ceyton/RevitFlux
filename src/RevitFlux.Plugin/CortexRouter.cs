@@ -105,7 +105,7 @@ public class CortexRouter
     /// Why a call cannot go in a batch_execute, or null. Same gates as a direct call, and no
     /// nested batches, scripts (they must be called directly), job lookups or saves.
     /// </summary>
-    internal string? BatchProblem(string toolName, JObject input, out ICortexTool? tool)
+    public string? BatchProblem(string toolName, JObject input, out ICortexTool? tool)
     {
         tool = null;
         if (toolName is "batch_execute" or "send_code_to_revit" or "get_job_result")
@@ -116,7 +116,7 @@ public class CortexRouter
         if (_disabledTools.Contains(toolName)) return "tool is disabled in Settings";
         if (tool.IsDynamic && !_session.Capabilities.IsToolEnabled(toolName)) return "not available for this document";
         if (_readOnlyMode && !IsToolReadOnly(toolName)) return "blocked in read-only mode";
-        return null;
+        return PreviewPolicy.Normalize(toolName, input, IsToolReadOnly(toolName)).Error;
     }
 
     public void RegisterTool(ICortexTool tool)
@@ -188,9 +188,10 @@ public class CortexRouter
         {
             ActivityLog.Ambient = null;
             Activity.End(item, result ?? CortexResult<object>.Fail(CortexErrorCode.Unknown, "The call threw an exception"));
-            if (args != null && result?.Success == true && item.State != ActivityState.Background)
+            // A failed batch can still have kept the calls before its failure.
+            if (args != null && result != null && (result.Success || toolName == "batch_execute") && item.State != ActivityState.Background)
             {
-                try { Record(toolName, args, item); }
+                try { Record(toolName, args, item, result); }
                 catch (Exception ex) { Trace.WriteLine($"[RevitFlux] Recording a call failed: {ex.Message}"); }
             }
         }
@@ -204,7 +205,7 @@ public class CortexRouter
     private bool Recordable(string toolName) =>
         toolName == "batch_execute" || (_tools.ContainsKey(toolName) && !IsToolReadOnly(toolName) && Core.Graphs.CallHistory.Records(toolName));
 
-    private void Record(string toolName, JObject args, ActivityItem item)
+    private void Record(string toolName, JObject args, ActivityItem item, CortexResult<object> result)
     {
         args.Remove("waitSeconds");
         // Only calls that changed the model: a write tool asked to list or preview is not an operation.
@@ -213,18 +214,27 @@ public class CortexRouter
         var at = item.StartedUtc;
         if (toolName == "batch_execute")
         {
-            // Each call of the batch on its own; which ids each created is not known.
-            foreach (var call in (args["calls"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
+            // Only the calls whose changes the model kept: not a failed, rolled-back or unstarted one.
+            var calls = (args["calls"] as JArray)?.OfType<JObject>().ToList() ?? new List<JObject>();
+            foreach (var (index, name, added) in Core.Execution.BatchOutcome.CommittedFrom(BatchReply(result)))
             {
-                var name = call["method"]?.Value<string>() ?? "";
-                if (!Recordable(name) || name == "batch_execute") continue;
-                var callArgs = call["params"] as JObject ?? new JObject();
+                if (index < 0 || index >= calls.Count || !Recordable(name) || name == "batch_execute") continue;
+                var callArgs = calls[index]["params"] as JObject ?? new JObject();
                 callArgs.Remove("waitSeconds");
-                History.Add(new Core.Graphs.RecordedCall(name, callArgs, at, document: detail.Document));
+                callArgs.Remove("dryRun");
+                History.Add(new Core.Graphs.RecordedCall(name, callArgs, at, added, null, null, detail.Document));
             }
             return;
         }
         History.Add(new Core.Graphs.RecordedCall(toolName, args, at, detail.Added, detail.Modified, item.Summary, detail.Document));
+    }
+
+    /// <summary>The body of a batch reply: its data on success, its error context on failure.</summary>
+    internal static JToken? BatchReply(CortexResult<object> result)
+    {
+        if (result.Success) return result.Data as JToken ?? (result.Data == null ? null : JToken.FromObject(result.Data));
+        var context = result.Error?.Context;
+        return context == null ? null : JObject.FromObject(context);
     }
 
     private CortexResult<object> RouteCall(string toolName, JObject input)
@@ -267,6 +277,11 @@ public class CortexRouter
             return CortexResult<object>.Fail(CortexErrorCode.PermissionDenied,
                 $"Tool '{toolName}' is blocked in read-only mode",
                 suggestion: "Disable read-only mode in Settings to allow write operations");
+
+        // Preview or apply is decided here, once, for every route: the tool sees an explicit dryRun.
+        var decision = PreviewPolicy.Normalize(toolName, input, IsToolReadOnly(toolName));
+        if (decision.Error != null)
+            return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, decision.Error);
 
         var stopwatch = Stopwatch.StartNew();
         CortexResult<object> result;

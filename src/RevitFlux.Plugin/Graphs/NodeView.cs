@@ -294,6 +294,7 @@ public sealed class NodeView
                 if (Node.Reads)
                 {
                     _body.Children.Add(OutputRow("ids", "Found elements"));
+                    _body.Children.Add(OutputRow("related", "Related (levels, hosts)"));
                     _body.Children.Add(OutputRow("result", "Reply"));
                 }
                 else

@@ -88,6 +88,12 @@ public class ClashDetectionTool : ICortexTool
 
             var tolerance = toleranceMm / MmPerFoot;
             var clashes = new List<object>();
+            var evidence = new EvidenceSummary();
+            var noBoxB = setB.Count(b => b.get_BoundingBox(null) == null);
+            if (noBoxB > 0) evidence.Gap($"{noBoxB} element(s) of set B have no bounding box and were not checked");
+            var noBoxA = 0;
+            var solidFailed = 0;
+            var stoppedAtA = -1;
 
             // Pre-cache B bounding boxes (and a B id-set) once for the bbox pre-filter.
             var setBWithBoxes = setB
@@ -95,11 +101,13 @@ public class ClashDetectionTool : ICortexTool
                 .Where(x => x.Box != null)
                 .ToList();
 
-            foreach (var a in setA)
+            for (var ai = 0; ai < setA.Count; ai++)
             {
-                if (clashes.Count >= maxResults) break;
+                var a = setA[ai];
+                if (stoppedAtA >= 0) break;
+                if (clashes.Count >= maxResults) { stoppedAtA = ai; break; }
                 var bbA = a.get_BoundingBox(null);
-                if (bbA == null) continue;
+                if (bbA == null) { noBoxA++; continue; }
 
                 // Bounding-box pre-filter: cheap, narrows the candidates.
                 var candidates = setBWithBoxes
@@ -112,6 +120,7 @@ public class ClashDetectionTool : ICortexTool
                 // actual solids, eliminating bbox false positives (e.g. an L-shaped beam
                 // whose box overlaps but whose solid does not).
                 HashSet<long>? solidHitIds = null;
+                string? solidError = null;
                 if (useSolidGeometry)
                 {
                     try
@@ -122,22 +131,29 @@ public class ClashDetectionTool : ICortexTool
                             .ToElementIds();
                         solidHitIds = new HashSet<long>(intersecting.Select(id => ToolHelpers.GetElementIdValue(id)));
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // Some elements (no solid geometry) make the filter throw — fall
-                        // back to the bbox candidates for this A rather than dropping it.
+                        // Some elements (no solid geometry) make the filter throw: these
+                        // candidates are judged by bounding box only, and said so.
                         solidHitIds = null;
+                        solidError = ex.Message;
+                        solidFailed++;
                     }
                 }
 
                 foreach (var b in candidates)
                 {
-                    if (clashes.Count >= maxResults) break;
+                    // Stopping inside this element's candidates leaves it partly checked.
+                    if (clashes.Count >= maxResults) { stoppedAtA = ai; break; }
                     if (solidHitIds != null && !solidHitIds.Contains(ToolHelpers.GetElementIdValue(b.Id)))
                         continue;
 
+                    var basis = solidHitIds != null ? "solid" : "bbox";
+                    evidence.Count(basis);
                     clashes.Add(new
                     {
+                        evidence = basis,
+                        solidCheckError = solidError,
                         elementIdA = ToolHelpers.GetElementIdValue(a.Id),
                         elementIdB = ToolHelpers.GetElementIdValue(b.Id),
                         categoryA = a.Category?.Name,
@@ -148,11 +164,20 @@ public class ClashDetectionTool : ICortexTool
                 }
             }
 
-            return CortexResult<object>.Ok(new
+            if (noBoxA > 0) evidence.Gap($"{noBoxA} element(s) of set A have no bounding box and were not checked");
+            if (solidFailed > 0) evidence.Gap($"the solid check failed for {solidFailed} element(s) of set A: their clashes are bounding-box only");
+            if (stoppedAtA >= 0) evidence.Gap($"stopped at maxResults {maxResults}: {setA.Count - stoppedAtA} element(s) of set A were not checked, so more clashes may exist");
+
+            return ToolHelpers.OkLean(new
             {
                 setACount = setA.Count,
                 setBCount = setB.Count,
-                method = useSolidGeometry ? "solid_geometry" : "bounding_box",
+                requested = useSolidGeometry ? "solid_geometry" : "bounding_box",
+                // What the listed clashes were actually judged by: solid, bbox, or mixed.
+                method = evidence.Method,
+                byEvidence = evidence.ByEvidence,
+                complete = evidence.Complete,
+                notChecked = evidence.Complete ? null : evidence.Gaps,
                 clashCount = clashes.Count,
                 clashes
             });

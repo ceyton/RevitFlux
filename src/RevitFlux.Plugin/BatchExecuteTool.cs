@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
+using RevitFlux.Core.Execution;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
@@ -12,6 +13,7 @@ namespace RevitFlux.Plugin;
 /// <summary>
 /// Runs several tool calls in one pass on the Revit thread, inside one transaction group:
 /// one round trip and one undo step. Stops at the first failure; atomic rolls everything back.
+/// The reply is a failure whenever any call failed, and names exactly which calls are kept.
 /// Every call is checked before any runs.
 /// </summary>
 [ToolSafety(false, false)]
@@ -52,44 +54,55 @@ public sealed class BatchExecuteTool : ICortexTool, ICommandTimeoutTool
             planned.Add((name, tool!, args));
         }
 
-        var results = new JArray();
-        var failed = false;
-        using var group = new TransactionGroup(doc, "RevitFlux: Batch");
-        group.Start();
+        var steps = planned.Select((p, i) => new BatchStep(i, p.name, p.args)).ToList();
+        var tools = planned.Select(p => p.tool).ToList();
+        var report = CallReport.Current;
         // "Allow the rest of this batch" lasts until the batch ends; the router clears it after the call.
         session.InBatch = true;
-        var report = CallReport.Current;
-        try
+        BatchOutcome outcome;
+        using (var group = new TransactionGroup(doc, "RevitFlux: Batch"))
         {
-            foreach (var (name, tool, args) in planned)
+            group.Start();
+            try
             {
-                if (report != null) report.Tool = name;
-                CortexResult<object> r;
-                try { r = tool.Execute((JObject)args.DeepClone(), session); }
-                catch (Exception ex) { r = CortexResult<object>.Fail(CortexErrorCode.Unknown, $"{name} failed: {ex.Message}"); }
-
-                var row = new JObject { ["tool"] = name, ["success"] = r.Success };
-                if (r.Success) { if (r.Data != null) row["data"] = r.Data as JToken ?? JToken.FromObject(r.Data); }
-                else row["error"] = JToken.FromObject(r.Error!);
-                results.Add(row);
-                if (!r.Success) { failed = true; break; }
+                outcome = BatchRunner.Run(steps, atomic, new RevitUndoGroup(group),
+                    step =>
+                    {
+                        if (report != null) report.Tool = step.Tool;
+                        return tools[step.Index].Execute((JObject)step.Args.DeepClone(), session);
+                    },
+                    report == null ? null : step => new StepTracker(report.BeginStep(), step, doc));
+            }
+            finally
+            {
+                session.InBatch = false;
+                session.ApproveAll = false;
+                if (report != null) report.Tool = Name;
             }
         }
-        finally
+        return outcome.ToResult();
+    }
+
+    /// <summary>Copies a step's verified added and modified ids when the step ends.</summary>
+    private sealed class StepTracker : IDisposable
+    {
+        private readonly CallReport.Step _step;
+        private readonly BatchStep _target;
+        private readonly Document _doc;
+
+        public StepTracker(CallReport.Step step, BatchStep target, Document doc)
         {
-            session.InBatch = false;
-            session.ApproveAll = false;
-            if (report != null) report.Tool = Name;
-            if (group.HasStarted() && !group.HasEnded())
-            {
-                if (failed && atomic) group.RollBack();
-                else group.Assimilate();
-            }
+            _step = step;
+            _target = target;
+            _doc = doc;
         }
 
-        var result = new JObject { ["results"] = results, ["completed"] = results.Count(r => r["success"]!.Value<bool>()), ["of"] = planned.Count };
-        if (failed) result["stoppedAt"] = results.Count;
-        if (failed && atomic) result["rolledBack"] = true;
-        return CortexResult<object>.Ok(result);
+        public void Dispose()
+        {
+            _step.Verify(id => Caching.DocumentChangeWatcher.Exists(_doc, id));
+            _target.Added.AddRange(_step.Added);
+            _target.Modified.AddRange(_step.Modified);
+            _step.Dispose();
+        }
     }
 }

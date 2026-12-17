@@ -145,14 +145,18 @@ public static class ElementTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "find_untagged_elements"), Description("Find elements without tags in a view")]
+    [McpServerTool(Name = "find_untagged_elements"), Description("Find elements without tags in a view. Counts every match; pages by offset (sorted by id).")]
     public static async Task<string> FindUntaggedElements(
         RevitConnectionManager revit,
         [Description("Category to filter (e.g. Walls, Doors)")] string? category = null,
         [Description("View element ID to search in")] long? viewId = null,
+        [Description("Rows per page, default 500")] int? limit = null,
+        [Description("Rows to skip: the reply's nextOffset")] int? offset = null,
         CancellationToken ct = default)
     {
         var p = new JObject();
+        if (limit != null) p["limit"] = limit;
+        if (offset != null) p["offset"] = offset;
         // Plugin reads "categories" as an array; keep "category" too for direct-bridge compat.
         if (category != null) { p["categories"] = new JArray(category); p["category"] = category; }
         if (viewId != null) p["viewId"] = viewId;
@@ -348,6 +352,7 @@ public static class ElementTools
         [Description("Include opening element parameters in response. Default: false")] bool? includeElementParams = null,
         [Description("Specific parameter names to extract")] string[]? parameterNames = null,
         [Description("Max elements per room. Default: 100")] int? maxElementsPerRoom = null,
+        [Description("Phase name; default each room's own phase")] string? phaseName = null,
         [Description("Return a compact payload. Default: true")] bool compact = true,
         [Description("Return counts without nested opening arrays. Default: false")] bool summaryOnly = false,
         CancellationToken ct = default)
@@ -361,6 +366,7 @@ public static class ElementTools
         if (includeElementParams != null) p["includeElementParams"] = includeElementParams;
         if (parameterNames != null) p["parameterNames"] = new JArray(parameterNames);
         if (maxElementsPerRoom != null) p["maxElementsPerRoom"] = maxElementsPerRoom;
+        if (phaseName != null) p["phaseName"] = phaseName;
         var result = await revit.ExecuteAsync("get_room_openings", p, ct);
         return ToolResponseShaper.Shape("get_room_openings", result, compact, summaryOnly).ToLean();
     }

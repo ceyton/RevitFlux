@@ -74,19 +74,16 @@ public class OperateElementTool : ICortexTool
         ICollection<ElementId> elementIds = rawIds.Select(id => new ElementId((int)id)).ToList();
 #endif
 
-        // H31: 'delete' is destructive — validate IDs and confirm before dispatching.
+        // 'delete' is the dedicated delete tool: same dependency preview, same dryRun, same
+        // confirmation of the whole cascade. A preview can never fall through to a write here.
         if (string.Equals(action, "delete", StringComparison.OrdinalIgnoreCase))
         {
-            // Drop IDs that no longer resolve to an element, so doc.Delete never
-            // throws on a stale/invalid ID and the caller sees an accurate count.
-            elementIds = elementIds.Where(id => doc.GetElement(id) != null).ToList();
-            if (elementIds.Count == 0)
-                return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound,
-                    "None of the supplied elementIds exist in the active document");
-
-            if (!session.RequestConfirmation("delete", elementIds.Count))
-                return CortexResult<object>.Fail(CortexErrorCode.Cancelled,
-                    "Operation cancelled by user");
+            var deleteArgs = new JObject
+            {
+                ["elementIds"] = new JArray(rawIds),
+                ["dryRun"] = (input["dryRun"] ?? data["dryRun"])?.Value<bool?>() ?? false
+            };
+            return new DeleteElementTool().Execute(deleteArgs, session);
         }
 
         // UIDocument for UI operations
@@ -226,29 +223,6 @@ public class OperateElementTool : ICortexTool
                         throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
                 }
                 return "Isolation reset on active view";
-
-            case "delete":
-                using (var tx = new Transaction(doc, "RevitFlux: Delete Elements"))
-                {
-                    var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
-                    tx.Start();
-                    try
-                    {
-                        var deleted = doc.Delete(elementIds);
-                        if (tx.Commit() != TransactionStatus.Committed)
-                            throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
-                        var dependent = deleted.Count - elementIds.Count;
-                        return dependent > 0
-                            ? $"Deleted {deleted.Count} element(s) ({elementIds.Count} requested + {dependent} dependent)"
-                            : $"Deleted {deleted.Count} element(s)";
-                    }
-                    catch
-                    {
-                        if (tx.GetStatus() == TransactionStatus.Started)
-                            tx.RollBack();
-                        throw;
-                    }
-                }
 
             default:
                 throw new InvalidOperationException($"Unhandled action: {action}");

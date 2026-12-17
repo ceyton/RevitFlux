@@ -151,6 +151,21 @@ public class CreateLevelTool : ICortexTool
         var (level, error) = ResolveLevel(doc, input);
         if (error != null) return error;
 
+        if (ToolHelpers.GetDryRun(input, false))
+        {
+            var elevation = input["elevation"]?.Value<double?>();
+            var story = input["isBuildingStory"]?.Value<bool?>();
+            return CortexResult<object>.Ok(new
+            {
+                dryRun = true,
+                action = "set",
+                levelId = ToolHelpers.GetElementIdValue(level!.Id),
+                name = level.Name,
+                elevationMm = new { before = level.Elevation * MmPerFoot, after = elevation ?? level.Elevation * MmPerFoot },
+                isBuildingStory = story
+            });
+        }
+
         if (!session.RequestConfirmation("modify level", 1, level!.Name))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
@@ -206,6 +221,9 @@ public class CreateLevelTool : ICortexTool
         if (clash != null)
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"A level named '{newName}' already exists");
 
+        if (ToolHelpers.GetDryRun(input, false))
+            return CortexResult<object>.Ok(new { dryRun = true, action = "rename", levelId = ToolHelpers.GetElementIdValue(level!.Id), oldName = level.Name, newName });
+
         if (!session.RequestConfirmation("rename level", 1, level!.Name))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
@@ -227,20 +245,19 @@ public class CreateLevelTool : ICortexTool
         var (level, error) = ResolveLevel(doc, input);
         if (error != null) return error;
 
-        if (!session.RequestConfirmation("delete level", 1, level!.Name))
-            return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
-
+        // A level takes its plans, tags and hosted work with it: the delete tool previews and
+        // confirms that whole cascade, and honours dryRun (never skipped here).
         var name = level!.Name;
-        using var tx = new Transaction(doc, "RevitFlux: Delete Level");
-        var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
-        tx.Start();
-        doc.Delete(level.Id);
-        if (tx.Commit() != TransactionStatus.Committed)
-            return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
-                $"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}",
-                suggestion: "Fix the reported model errors and retry.");
-
-        return CortexResult<object>.Ok(new { action = "delete", deletedLevel = name });
+        var deleteArgs = new JObject
+        {
+            ["elementIds"] = new JArray(ToolHelpers.GetElementIdValue(level.Id)),
+            ["dryRun"] = ToolHelpers.GetDryRun(input, false)
+        };
+        var result = new DeleteElementTool().Execute(deleteArgs, session);
+        if (!result.Success) return result;
+        if (deleteArgs["dryRun"]!.Value<bool>())
+            return CortexResult<object>.WithFields(result, new JObject { ["action"] = "delete", ["level"] = name });
+        return CortexResult<object>.WithFields(result, new JObject { ["action"] = "delete", ["deletedLevel"] = name });
     }
 
     /// <summary>Resolves a level by levelId or name from the input.</summary>

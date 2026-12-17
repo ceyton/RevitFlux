@@ -71,6 +71,10 @@ public sealed class ToolRequestQueue
     /// changes against the model.</summary>
     public Action<ToolRequest, CallReport>? CallEnding { get; set; }
 
+    /// <summary>Wraps the tool's execution on the Revit thread: the plugin runs previews inside
+    /// an undo boundary that is always rolled back. Null runs the tool directly.</summary>
+    public Func<ToolRequest, Func<CortexResult<object>>, CortexResult<object>>? Around { get; set; }
+
     public ToolRequestQueue(Action<ToolRequest, CortexResult<object>>? completedAfterTimeout = null)
     {
         _completedAfterTimeout = completedAfterTimeout;
@@ -236,7 +240,8 @@ public sealed class ToolRequestQueue
         try { CallStarting?.Invoke(request, report); } catch { /* extra; never block the call */ }
         try
         {
-            result = request.Tool.Execute(request.Input, request.Session);
+            CortexResult<object> Execute() => request.Tool.Execute(request.Input, request.Session);
+            result = Around != null ? Around(request, Execute) : Execute();
         }
         catch (Exception ex)
         {
