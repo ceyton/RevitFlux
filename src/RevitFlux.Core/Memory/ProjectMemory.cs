@@ -46,6 +46,11 @@ public sealed class ProjectMemoryData
     [JsonProperty("nextDecision")] public int NextDecision { get; set; } = 1;
     [JsonProperty("decisions")] public List<Decision> Decisions { get; set; } = new List<Decision>();
     [JsonProperty("runs")] public List<VerifiedRun> Runs { get; set; } = new List<VerifiedRun>();
+    /// <summary>The architect allowed corrections to be recorded and learned from (per model).</summary>
+    [JsonProperty("learning", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Learning { get; set; }
+    [JsonProperty("nextCase", DefaultValueHandling = DefaultValueHandling.Ignore)] public int NextCase { get; set; }
+    [JsonProperty("corrections", NullValueHandling = NullValueHandling.Ignore)] public List<CorrectionCase>? Corrections { get; set; }
+    [JsonProperty("learned", NullValueHandling = NullValueHandling.Ignore)] public List<LearnedRuleVersion>? Learned { get; set; }
     /// <summary>Link instance UniqueId → placement fingerprint when last looked at.</summary>
     [JsonProperty("links")] public Dictionary<string, string> Links { get; set; } = new Dictionary<string, string>();
     [JsonProperty("lastBrief", NullValueHandling = NullValueHandling.Ignore)] public DateTime? LastBrief { get; set; }

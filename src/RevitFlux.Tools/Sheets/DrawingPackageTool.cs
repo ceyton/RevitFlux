@@ -589,8 +589,3 @@ public class DrawingPackageTool : ICortexTool
         return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(text)).Take(6).Select(b => b.ToString("x2")));
     }
 }
-
-internal static class JObjectExtensions
-{
-    public static JObject Also(this JObject o, Action<JObject> change) { change(o); return o; }
-}

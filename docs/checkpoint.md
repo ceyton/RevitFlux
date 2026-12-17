@@ -345,6 +345,102 @@ Not done in milestone 3:
 - Not built: curved façades, fins that stop above doors (end condition is reported), a
   canvas graph and control panel for options, any daylight, cost or code claim.
 
+## Milestone 5, capability C: coordination monitors, visibility, learning (built and tested, not host-verified)
+
+- Core/Monitors `IssueBook`, host-free:
+  - Six monitor kinds: undocumented_doors, room_boundaries, broken_tags, sheet_drift,
+    template_exceptions, link_openings. Each is enabled per model for a scope (levels,
+    sheets) and keeps a baseline where it needs one.
+  - `Group`: findings with one root cause (kind + cause) become one issue. An issue holds its
+    elements (capped at 500 with a note), views, sheets, up to 8 pieces of evidence, the best
+    confidence (verified | geometric | possible) and the smallest repair.
+  - `Merge` folds a run into the book:
+    - new issues open;
+    - a resolved issue that comes back reopens ("came back");
+    - a deferred issue reopens after its date;
+    - an exception expires when an element it assumed changes (fingerprint) or new elements
+      join the cause;
+    - issues of the kinds that ran and were not found are resolved; other kinds are left
+      alone;
+    - resolved issues are dropped after 30 days.
+  - `IssueStore`: `~/.revitflux/monitors/book-<hash>.json`.
+- Tools/Project `MonitorsTool` (hidden `monitors`), which repairs nothing:
+  - Actions: kinds, list, enable (critical confirmation: opt-in, records the baseline),
+    disable, run, issue/explain, locate (select and show), defer, resolve (accepts the
+    current state as the new baseline), except (confirmation; the assumptions are the
+    issue's element fingerprints).
+  - Checks:
+    - Doors: no IndependentTag references them; grouped by the level's main floor plan,
+      with the sheets it sits on. The repair is tag_elements, like an example tag when the
+      plan has door tags.
+    - Rooms: the boundary digest differs from the baseline (5 mm grid, area).
+    - Tags: tags of deleted elements, or tags with empty text; grouped per view.
+    - Sheets: viewports whose centre moved 1 mm or more from the baseline; per sheet.
+    - Templates: a view not on the template 70% or more of its siblings use (same view type
+      and family type, at least 3 users); confidence possible.
+    - Links: door/window boxes against structural columns/framing in each loaded link
+      (5 m buckets, GetTotalTransform); per link, saying when the link changed since
+      enable; confidence geometric.
+- Core/Visibility `VisibilityTrace`, host-free:
+  - `VisibilityFact`: check, hides, who holds it (element, view, template, workset, other,
+    geometry), certainty (known, likely, uncertain), the template and how many views use it.
+  - `FixFor` gives the narrowest correction. A setting held by a template shared by other
+    views is never the first fix: it says to detach that setting from this view, warns
+    "changes N views", and is not automatic.
+  - `Describe` returns causes, what was checked, what stays uncertain (e.g. covered by other
+    elements), the fix and other causes.
+- `explain_visibility` (listed tool) now returns that shape. It adds:
+  - the template that holds each V/G, filter, workset, phase and view range setting
+    (non-controlled parameters respected), with its user count;
+  - host checks (a hidden host or host category hides a door);
+  - link checks (link not loaded);
+  - parent category;
+  - marker reasons as facts.
+- New `fix_visibility` (hidden): applies only the automatic fixes (unhide element, reset
+  temporary, category on, filter on, workset visible) in the one view.
+  - dryRun by default (PreviewPolicy), confirmation, one transaction.
+  - Afterwards it checks that Revit collects the element in the view, and lists what still
+    hides it.
+- Core/Memory `Corrections` + `CorrectionActions` (hidden tool `corrections`):
+  - consent asks in Revit (critical); without consent nothing is recorded. revoke forgets the
+    cases.
+  - record keeps topic, suggested, chosen, and place (level, view, category, element, words);
+    capped at 500 cases.
+  - propose builds a versioned rule from at least 2 corrections:
+    - the value is the most chosen one;
+    - the scope is what the positives share;
+    - negatives are the cases that chose otherwise;
+    - it is checked against every prior case of the topic (positives must apply, negatives
+      must not).
+  - promote is refused when any prior case disagrees. Otherwise it asks in Revit (critical)
+    and adds a learned decision that is not approved, so unattended work does not follow it.
+    A newer version supersedes the older one.
+  - why: the decision that drives the suggestion for a topic in a place, the learned version,
+    the cases it came from and where it does not apply.
+  - reverse id supersedes the decision and brings back the one it replaced.
+- ProjectMemoryData: learning, nextCase, corrections, learned (additive; old files load).
+- Tests (CoordinationTests, 11):
+  - grouping by root cause;
+  - merge: exception holds, then expires on change; defer; resolve; came back; other kinds
+    untouched;
+  - store per model;
+  - narrowest fix vs a shared template;
+  - template of one view;
+  - uncertain/known; host cause;
+  - learner: scope, negatives, version, failures, minimum 2;
+  - actions: no record without consent, propose, promote declined/accepted, why with
+    cases, supersede, reverse, revoke;
+  - promotion refused on a disagreeing case;
+  - fix_visibility previews by default.
+- 883 tests R24/R26. sln R24/R26, Tools and Plugin R23 build; R27 Tools only has the known
+  BatchExport errors.
+- Not built:
+  - per-monitor graph and control panel; the issue list is text in replies;
+  - background runs (runs happen only when asked);
+  - checks of design option sets per view;
+  - elements inside links for the door question;
+  - which revision of a link changed (the link state is count + transform).
+
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
 1. `get_project_info`: filePath empty, not workshared, no elements beyond the template.
@@ -440,8 +536,22 @@ Not done in milestone 3:
    Lock bay A|B, override one fin's depth, move grid C 600 mm -> preview shows only B|C and
    C|D affected; apply; the other fins keep their element ids.
 
+33. Blank project, two levels with floor plans on sheets, 6 doors (tag 2 of them on L1).
+   `monitors enable undocumented_doors` asks in Revit; `run` -> one issue per plan (not per
+   door), sheets listed, repair names tag_elements with an example. Tag the rest -> run
+   resolves it.
+34. Enable sheet_drift and room_boundaries; move a viewport 20 mm and a room-bounding wall
+   -> one issue per sheet and per room; `except` the room issue, run again -> stays
+   excepted; move the same wall again -> it reopens ("expired"). `defer` 1 day -> quiet.
+35. Hide a door's category through a template used by 3 plans -> explain_visibility names
+   the template, "changes 3 views", and suggests detaching it for this view; hide the door
+   in the view too -> fix is unhide (element) first. fix_visibility dryRun, then apply ->
+   inView true. Hide the host wall -> cause host, no automatic fix.
+36. `corrections consent` asks; record 3 tag-type corrections on L3 and 1 differing on L2 ->
+   propose shows level L3, positives and negative; promote asks (critical) and adds an
+   unapproved learned decision; `why` names it with its cases; `reverse` removes it.
+
 ## Next concrete step
 
-Host-verify steps 8-32 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then milestone 5 capability C (monitors,
-explain visibility), then M6.
+Host-verify steps 8-36 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then milestone 6 (instrumentation, CI and gates).

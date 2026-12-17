@@ -79,6 +79,7 @@ public static class PreviewPolicy
             ["tag_elements"] = Actions(("from_example", true)),
             ["drawing_package"] = Actions(("apply", true)),
             ["facade_fins"] = Actions(("apply", true)),
+            ["fix_visibility"] = Any(true),
         };
 
     /// <summary>Actions of a write tool that only read: dryRun is meaningless and harmless there.</summary>

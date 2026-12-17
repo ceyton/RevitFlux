@@ -96,7 +96,7 @@ public static class GeometryTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "explain_visibility", ReadOnly = true), Description("Why elements are hidden or not visible in a view: category, filter, workset, phase, crop, view range, section box, design option.")]
+    [McpServerTool(Name = "explain_visibility", ReadOnly = true), Description("Why elements are hidden in a view: element, temporary, category, filter, workset, phase, option, host, link, crop, section box, view range. Says who holds each setting (element, view, or a template shared by N views), what was checked, what stays uncertain, and the narrowest fix (fix_visibility applies it; a shared template is never the first fix).")]
     public static async Task<string> ExplainVisibility(
         RevitConnectionManager revit,
         [Description("Element IDs (max 200)")] long[] elementIds,
