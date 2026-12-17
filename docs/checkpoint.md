@@ -279,6 +279,72 @@ Not done in milestone 3:
   control panel for packages; the end-to-end test needs Revit (host steps 25-29). Elevation
   markers are not made: references drawn with elevations get sections, with a note.
 
+## Milestone 5, capability B: facade fin options (built and tested, not host-verified)
+
+- Core/Facades, host-free; all geometry is in façade coordinates (u along, v up, out):
+  - `FacadeInfo`: origin on the exterior face, direction (left to right seen from outside),
+    outward normal, length, height, bearing / orientation, grids crossing it (host or link),
+    openings by kind, fingerprint.
+  - `FinGenerator.Generate`, deterministic:
+    - Strategies: even, bays (fins on the grids, even inside each bay), module (fixed,
+      centred). Fin keys name the bay and the place in it ("B|C#2", "@C"), never a position.
+    - Clear zones: corner, exclusions, and openings of the clearKinds (doors by default) plus
+      the clearance.
+    - Locked bays keep their previous fins exactly. Overrides per fin key: depth, angle,
+      width, omit.
+    - Metrics: count, unique widths, max and mean spacing deviation, clearance conflicts,
+      wide gaps, volume m³, length m.
+    - Unresolved constraints are explained: collisions, wide gaps, narrow bays, a locked bay
+      that is gone, an unbuilt end condition.
+    - Infeasible options say why: corner zones take everything, spacing under two widths,
+      everything in clear zones, unknown strategy.
+  - `FinReconciler.Plan` against the façade's `FacadeStudy`:
+    - Keep: unchanged, nothing written.
+    - Create, and Update (same element, moved or reshaped).
+    - Delete: only fins this workflow made.
+    - HandEdited: fingerprint changed; kept unless replaceEdited.
+    - Missing: deleted by hand; not remade unless restore.
+    - A moved façade updates every fin. AffectedBays lists the bays that change.
+  - `FacadeStore`: `~/.revitflux/facades/study-<hash>.json` holds the built fins, overrides,
+    locked bays and the last studied options.
+  - `FinReport`: a comparison table that says daylight, cost, code and constructability are
+    not assessed, and an SVG strip per option (grids, openings, clear zones, fins, changed
+    bays).
+- Tools/Elements `FacadeFinsTool` (hidden `facade_fins`):
+  - `resolve` reads the façade:
+    - a straight wall, or the one selected wall;
+    - exterior face from HostObjectUtils;
+    - bearing from the project's true north;
+    - grids of the host and of loaded links, through GetTotalTransform;
+    - doors and windows from FindInserts;
+    - fin types: level-based Generic Model families.
+  - `study` compares the options, writes the SVG to `~/.revitflux/results`, keeps the
+    options, and builds nothing.
+  - `lock`/`unlock` bays; `override` fins.
+  - `apply` takes an option name from the last study and a type:
+    - dryRun by default; applyDigest; Authority and confirmation;
+    - one transaction: create, move or turn, delete; sets offset and the
+      Depth/Width/Height instance parameters (names can be changed; missing ones are listed
+      in notSet);
+    - fingerprints are stored after commit.
+- Server `FacadeTools.cs`; PreviewPolicy: only apply writes, previews by default.
+- Tests (FinStudyTests, 14):
+  - three options, deterministic, the entrance and corners clear, grid fins on the grids;
+  - an infeasible option explains why;
+  - moving grid C changes only bays B|C and C|D;
+  - a locked bay and overrides survive a spacing change;
+  - an unchanged rerun gives 0 writes;
+  - hand edits are kept, a fin deleted by hand is not remade (unless restore);
+  - switching option deletes only this workflow's fins;
+  - a moved façade updates every fin;
+  - store round trip; preview policy.
+- 872 tests R24/R26. sln R24/R26, Tools and Plugin R23 build; R27 Tools only has the known
+  BatchExport errors.
+- Assumptions to check live: the family's +Y is the fin depth with its origin at the root;
+  the bearing sign of ProjectPosition.Angle; that a grid fin sits exactly on the axis.
+- Not built: curved façades, fins that stop above doors (end condition is reported), a
+  canvas graph and control panel for options, any daylight, cost or code claim.
+
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
 1. `get_project_info`: filePath empty, not workshared, no elements beyond the template.
@@ -363,8 +429,19 @@ Not done in milestone 3:
 29. Change the reference's template name -> Blocked with the missing template. Make one room
    taller (6 m) -> NeedsChoice with a scale or split; apply the choice.
 
+30. Blank project: a 24 m straight wall facing south, grids A-D across it (D in a linked
+   structure model), an exterior door and windows, a level-based Generic Model fin family
+   with Depth/Width/Height instance parameters. `facade_fins resolve` -> faces S, grids
+   with the link, door and windows, the fin type.
+31. `study` -> even/bays/module compared, SVG opens and matches; no fin within 300 mm of the
+   door. `apply option bays` dryRun, then apply: fins stand on the exterior side, depth
+   outward, on the grids. Apply again -> "nothing to change", no transaction.
+32. Move one fin by hand, delete another -> next apply keeps both as the architect left them.
+   Lock bay A|B, override one fin's depth, move grid C 600 mm -> preview shows only B|C and
+   C|D affected; apply; the other fins keep their element ids.
+
 ## Next concrete step
 
-Host-verify steps 8-29 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then milestone 5 capabilities B (facade fin options) and C (monitors,
+Host-verify steps 8-32 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then milestone 5 capability C (monitors,
 explain visibility), then M6.
