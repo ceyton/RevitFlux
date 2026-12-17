@@ -1,0 +1,10 @@
+<Project>
+  <!-- One version for the add-in, tools, core and server: deploy.ps1 checks the installed
+       files carry it, and the server reports it to MCP clients. -->
+  <PropertyGroup>
+    <RevitFluxVersion>0.3.0</RevitFluxVersion>
+    <Version>$(RevitFluxVersion)</Version>
+    <AssemblyVersion>$(RevitFluxVersion).0</AssemblyVersion>
+    <FileVersion>$(RevitFluxVersion).0</FileVersion>
+  </PropertyGroup>
+</Project>

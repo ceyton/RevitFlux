@@ -190,6 +190,20 @@ public sealed class CallReport
 
     public bool HasChanges => _added.Count + _modified.Count + _deleted.Count > 0;
 
+    /// <summary>Elements added, modified and deleted (net), for the call's metrics.</summary>
+    public int ChangeCount => _added.Count + _modified.Count + _deleted.Count;
+
+    private Dictionary<string, long>? _phases;
+
+    /// <summary>Named parts of the call's time, in ms (see Metrics.Phase.Time). Not part of the reply.</summary>
+    public IReadOnlyDictionary<string, long>? Phases => _phases;
+
+    public void AddPhase(string name, long ms)
+    {
+        _phases ??= new Dictionary<string, long>(StringComparer.Ordinal);
+        _phases[name] = (_phases.TryGetValue(name, out var was) ? was : 0) + Math.Max(0, ms);
+    }
+
     /// <summary>"2 added · 1 modified", or null when nothing changed.</summary>
     public string? ChangeSummary()
     {

@@ -15,11 +15,18 @@ public class ToolExecutionHandler : IExternalEventHandler
             request.Tool.Name,
             "completed_after_timeout (result discarded; model may have changed)",
             result.Success, result.Error?.Code, errorMessage: result.Error?.Message));
+        Queue.Measured = m => RevitFlux.Core.Metrics.MetricsLog.Record(m);
     }
 
     public ToolRequestQueue Queue { get; }
 
-    public void Execute(UIApplication app) => Queue.Drain();
+    /// <summary>Raises the event again when a slice ended with calls still waiting.</summary>
+    public System.Action? RaiseAgain { get; set; }
+
+    public void Execute(UIApplication app)
+    {
+        if (Queue.Drain()) RaiseAgain?.Invoke();
+    }
 
     public string GetName() => "RevitFlux Tool Execution";
 }

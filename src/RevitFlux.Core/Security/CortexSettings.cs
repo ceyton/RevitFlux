@@ -36,6 +36,11 @@ public class CortexSettings
     [JsonProperty("StatusPanelPosition")]
     public int[] StatusPanelPosition { get; set; } = new int[0];
 
+    /// <summary>Keep anonymized call timings in ~/.revitflux/metrics (tool, action, ms, sizes;
+    /// never arguments, ids or names; never sent anywhere). On by default.</summary>
+    [JsonProperty("CollectMetrics")]
+    public bool CollectMetrics { get; set; } = true;
+
     /// <summary>TCP port for plugin-to-server communication.</summary>
     [JsonProperty("Port")]
     public int Port { get; set; } = 8090;

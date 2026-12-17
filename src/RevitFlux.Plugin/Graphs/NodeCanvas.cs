@@ -396,7 +396,7 @@ public sealed class NodeCanvas : Grid
         foreach (var c in copies) AddView(c);
         _selected.Clear();
         foreach (var c in copies) _selected.Add(c.Id);
-        ApplySelection();
+        ApplySelection(newWires: true);
         RefreshWires();
         Changed?.Invoke(true);
     }
@@ -701,14 +701,18 @@ public sealed class NodeCanvas : Grid
         ApplySelection();
     }
 
-    private void ApplySelection()
+    /// <summary>Shows the selection: only cards whose state changed are touched, and wires are
+    /// restyled, not rebuilt (a selection never changes them), unless <paramref name="newWires"/>.</summary>
+    private void ApplySelection(bool newWires = false)
     {
         foreach (var pair in _views)
         {
-            pair.Value.Selected = _selected.Contains(pair.Key);
-            Panel.SetZIndex(pair.Value.Root, pair.Value.Selected ? 20 : 10);
+            var selected = _selected.Contains(pair.Key);
+            if (pair.Value.Selected == selected) continue;
+            pair.Value.Selected = selected;
+            Panel.SetZIndex(pair.Value.Root, selected ? 20 : 10);
         }
-        RefreshWires();
+        if (newWires) RefreshWires(); else RestyleWires();
         UpdateFrame();
         SelectionChanged?.Invoke();
     }
@@ -1559,7 +1563,7 @@ public sealed class NodeCanvas : Grid
         foreach (var c in copies) AddView(c);
         _selected.Clear();
         foreach (var c in copies) _selected.Add(c.Id);
-        ApplySelection();
+        ApplySelection(newWires: true);
         RebuildAll();
         Changed?.Invoke(true);
     }

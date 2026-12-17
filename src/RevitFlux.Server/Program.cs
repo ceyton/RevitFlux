@@ -17,7 +17,8 @@ builder.Services
         options.ServerInfo = new()
         {
             Name = "RevitFlux",
-            Version = "0.2.0"
+            // From src/Directory.Build.props, without the commit suffix.
+            Version = (System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(typeof(RevitConnectionManager).Assembly)?.InformationalVersion ?? "0.0.0").Split('+')[0]
         };
         options.ServerInstructions =
             "Core Revit tools are listed; use find_tools then run_tool for everything else. On a model, start with run_tool " +

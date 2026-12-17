@@ -46,6 +46,8 @@ public sealed class ToolRequest
     /// result is kept for get_job_result.</summary>
     internal bool Detached;
     internal DateTime FinishedUtc;
+    /// <summary>Stopwatch timestamp at enqueue, for the queue wait.</summary>
+    internal long EnqueuedAt;
     /// <summary>Its completion was already told to the caller in another reply.</summary>
     internal bool Announced;
     // Not disposed explicitly: an abandoned request may still be signalled later.
@@ -71,6 +73,20 @@ public sealed class ToolRequestQueue
     // Per process, not per queue: a queue made again (Reinitialize) never reuses a job id or task key.
     private static int _counter;
     private ToolRequest? _current;
+
+    /// <summary>Calls that may wait at once; one more is refused at once (nothing runs) so a
+    /// runaway client cannot grow the queue without bound.</summary>
+    public const int MaxQueued = 64;
+
+    /// <summary>How long one Drain may keep the Revit thread before handing it back to Revit
+    /// (between calls, never inside one). Waiting callers raise the event again.</summary>
+    public int SliceMs { get; set; } = 500;
+
+    /// <summary>Calls refused because the queue was full (since start).</summary>
+    public int Refused { get; private set; }
+
+    /// <summary>Where measured calls go; null keeps none (tests). The plugin sets MetricsLog.Record.</summary>
+    public Action<Metrics.CallMetric>? Measured { get; set; }
 
     /// <summary>A request the caller stopped waiting for (detached or timed out) has finished.
     /// Raised on the Revit thread.</summary>
@@ -126,7 +142,23 @@ public sealed class ToolRequestQueue
         request.ExpectedRevision = expected;
         request.DependsOn = Execution.ActionContract.DependenciesOf(tool.Name, input)
             | (expected != null ? Tasks.ScopeDependency.Revision : Tasks.ScopeDependency.None);
-        lock (_lock) _queue.Enqueue(request);
+        request.EnqueuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            var waiting = _queue.Count(r => r.State == ToolRequestState.Queued);
+            if (waiting < MaxQueued)
+            {
+                _queue.Enqueue(request);
+                return request;
+            }
+            Refused++;
+            request.Result = CortexResult<object>.Fail(CortexErrorCode.Timeout,
+                $"Revit is busy: {waiting} calls are waiting. '{tool.Name}' did NOT run.",
+                suggestion: "Wait for the running calls (get_job_result), then send it again; batch_execute runs many changes as one call.");
+            request.State = ToolRequestState.Completed;
+            request.FinishedUtc = DateTime.UtcNow;
+        }
+        request.Done.Set();
         return request;
     }
 
@@ -385,15 +417,22 @@ public sealed class ToolRequestQueue
         if (oldest != null) _jobs.Remove(oldest);
     }
 
-    /// <summary>Runs every queued request. Call on the Revit thread only.</summary>
-    public void Drain()
+    /// <summary>
+    /// Runs queued requests on the Revit thread, oldest first, until the queue is empty or
+    /// <see cref="SliceMs"/> has passed (checked between calls). Returns true when requests are
+    /// left: raise the event again so Revit can repaint and take input in between.
+    /// </summary>
+    public bool Drain()
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var ran = 0;
         while (true)
         {
             ToolRequest request;
             lock (_lock)
             {
-                if (_queue.Count == 0) return;
+                if (_queue.Count == 0) return false;
+                if (ran > 0 && clock.ElapsedMilliseconds >= SliceMs) return _queue.Any(r => r.State == ToolRequestState.Queued);
                 request = _queue.Dequeue();
                 if (request.State != ToolRequestState.Queued) continue;
                 request.State = ToolRequestState.Running;
@@ -401,17 +440,21 @@ public sealed class ToolRequestQueue
             }
             try { Run(request); }
             finally { lock (_lock) _current = null; }
+            ran++;
         }
     }
 
     private void Run(ToolRequest request)
     {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var memoryBefore = Measured != null ? GC.GetTotalMemory(false) : 0;
         CortexResult<object> result;
         var previous = request.Session.IsExecutionAbandoned;
         request.Session.IsExecutionAbandoned = () => GetState(request) == ToolRequestState.Abandoned;
         var report = CallReport.Begin();
         report.Tool = request.Tool.Name;
         try { CallStarting?.Invoke(request, report); } catch { /* extra; never block the call */ }
+        var ran = System.Diagnostics.Stopwatch.GetTimestamp();
         string? journalKey = null;
         string? scopeProblem = null;
         var journalAnswered = false;
@@ -445,7 +488,9 @@ public sealed class ToolRequestQueue
             request.Session.IsExecutionAbandoned = previous;
         }
         if (journalKey != null) FinishJournal(request, journalKey, result);
+        var ending = System.Diagnostics.Stopwatch.GetTimestamp();
         try { CallEnding?.Invoke(request, report); } catch { /* extra; never lose the result */ }
+        Measure(request, report, result, started, ran, ending, memoryBefore);
         NoteSteps(request, report, result, scopeProblem, journalAnswered);
         var trail = report.TaskSteps.Count > 0 ? request.Session.Trail.Append(report.TaskKey ?? request.Id, report.TaskSteps) : null;
         if (request.Activity != null)
@@ -474,6 +519,38 @@ public sealed class ToolRequestQueue
         {
             try { JobFinished?.Invoke(request, result); } catch { }
         }
+    }
+
+    private static long Ms(long from, long to) => (to - from) * 1000 / System.Diagnostics.Stopwatch.Frequency;
+
+    /// <summary>Anonymized timing of one call: queue wait, warning baseline (start), the tool
+    /// (run), change check (end), the tool's own phases, memory and change count.</summary>
+    private void Measure(ToolRequest request, CallReport report, CortexResult<object> result, long started, long ran, long ending, long memoryBefore)
+    {
+        if (Measured == null) return;
+        try
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var phases = new Dictionary<string, long>(StringComparer.Ordinal)
+            {
+                ["queue"] = Ms(request.EnqueuedAt, started),
+                ["start"] = Ms(started, ran),
+                ["run"] = Ms(ran, ending),
+                ["end"] = Ms(ending, now)
+            };
+            if (report.Phases != null) foreach (var p in report.Phases) phases[Metrics.MetricsLog.SafeTool(p.Key)] = p.Value;
+            var write = IsWrite?.Invoke(request) ?? true;
+            var mode = !write ? "read" : PreviewPolicy.Resolve(request.Tool.Name, request.Input, readOnlyTool: false).Mode == CallMode.Preview ? "preview" : "apply";
+            Measured(new Metrics.CallMetric
+            {
+                Source = "revit", Tool = request.Tool.Name, Action = Metrics.MetricsLog.SafeAction(request.Input["action"]), Mode = mode,
+                Ok = result.Success, Code = result.Success ? null : result.Error?.Code.ToString(),
+                Ms = Ms(started, now), Phases = phases,
+                MemoryKb = (GC.GetTotalMemory(false) - memoryBefore) / 1024,
+                Changed = report.ChangeCount > 0 ? report.ChangeCount : (int?)null
+            });
+        }
+        catch { /* measuring never breaks a call */ }
     }
 
     /// <summary>

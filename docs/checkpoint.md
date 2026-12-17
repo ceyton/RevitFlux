@@ -441,6 +441,69 @@ Not done in milestone 3:
   - elements inside links for the door question;
   - which revision of a link changed (the link state is count + transform).
 
+## Milestone 6: measurement, CI and release gates (built and tested, CI not yet run, not host-verified)
+
+- **Local metrics.** Core/Metrics `MetricsLog` writes `~/.revitflux/metrics/<src>-<date>.jsonl`
+  and keeps it 14 days.
+  - Anonymized: a tool or action name is kept only when it looks like an identifier, so free
+    text and paths become "other" or are dropped. Never arguments, ids, names or titles. Never
+    sent anywhere.
+  - Off with `REVITFLUX_METRICS=0` or the setting `CollectMetrics: false` (new, default true).
+  - Revit thread (the queue): queue wait, start (warning baseline), run, end (change check),
+    plus the tool's own phases through `Phase.Time("index")`. Also mode (read, preview,
+    apply), memory change and changed-element count.
+  - Server: end-to-end ms and reply bytes per call (model provider excluded).
+  - The file is compiled into the server as a link, in its own namespace; the server still
+    doesn't reference Core.
+  - New tool `metrics` (server, hidden, no Revit needed): p50/p95/max per source and tool,
+    optionally per phase, with failures and reply size.
+- **Fair queue.**
+  - `ToolRequestQueue.Drain` hands the Revit thread back after `SliceMs` (500 ms, checked
+    between calls, never inside one) and returns whether calls are left;
+    `ToolExecutionHandler.RaiseAgain` raises the event again.
+  - At most 64 calls may wait. The 65th is refused at once: "Revit is busy ... did NOT run".
+- **One version, 0.3.0**, from `src/Directory.Build.props` (it was README 0.1.0, server 0.2.0).
+  The server reports its assembly version. The README has a support matrix: what builds,
+  installs and was tested per Revit version.
+- **deploy.ps1**:
+  - checks that the build carries the expected version before touching anything;
+  - keeps the previous install as `.backup`, then hash-checks the copy and the installed
+    version, and rolls back on any failure;
+  - `-Rollback`;
+  - `-Uninstall` removes only the add-in and server; settings, standards, graphs, memory,
+    metrics and issues stay;
+  - `-AddinsRoot`, `-HomeRoot`, `-SkipBuild` and `-From` install into an isolated folder
+    (the tests use this).
+- **CI**: `.github/workflows/ci.yml` on windows-latest.
+  - R24 and R26: build the solution and test.
+  - Compile only: R23 and R25 add-in and tools, R27 add-in. R27 tools is a known failure,
+    reported but not failing.
+  - Benchmarks are skipped in CI. CI has NOT run yet (it runs on the first push).
+- **Benchmarks** (`Tests/Benchmarks`, `[BenchFact]`, run with REVITFLUX_BENCH=1): brief 200k,
+  index slices, slider preview, canvas 200/396 (select, zoom, wire rebuild, open), package plan
+  and the modelled 10-room comparison. Results and misses are in docs/benchmarks.md.
+  - Found and fixed: canvas selection p95 423 ms, now 17–40 ms. Selection restyles the wires
+    instead of rebuilding them, and only moves the Layers highlight.
+  - Miss: a full wire rebuild (paste, delete, undo) is 78–103 ms p95.
+- **Soak test** (`QueueSoakTests`, always runs): 3 rounds of 100 edits with seeded cancels,
+  document switches and partial drains.
+  - No write in another document; nothing runs twice; refused writes say nothing changed.
+  - Queue empty at the end; memory growth under 8 MB across rounds.
+- **Release gates** (`ReleaseGateTests`):
+  - one version in Core, Plugin, Server and the README;
+  - deploy.ps1 run in a temp folder: install, backup, wrong-version refusal (installed copy
+    untouched), rollback, uninstall keeping data.
+- 896 tests R24/R26: 891 pass, 5 skipped (the benchmarks).
+  - sln R24/R26; Tools and Plugin R23 and R25; Plugin R27 build.
+  - R27 Tools only has the known BatchExport errors.
+- Not built:
+  - fault injection for failed commits, partial writes and transform errors inside Revit
+    (they need the host);
+  - canvas tests at 100/150/200% scaling and keyboard-only;
+  - comparison images in GraphCanvasRenderTests;
+  - a clean-room walkthrough document;
+  - reuse of wire paths on a structure change.
+
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
 1. `get_project_info`: filePath empty, not workshared, no elements beyond the template.
@@ -551,7 +614,17 @@ Not done in milestone 3:
    propose shows level L3, positives and negative; promote asks (critical) and adds an
    unapproved learned decision; `why` names it with its cases; `reverse` removes it.
 
+37. After install: `metrics` lists the calls of steps 8-36 with phases queue/start/run/end;
+   ~/.revitflux/metrics holds no element ids, names or paths (search the files for a known
+   view name). Set CollectMetrics false in settings -> no new lines after a Revit restart.
+38. Send 70 quick read calls while a long call runs -> the 65th onward says "Revit is busy",
+   Revit stays responsive (repaints between calls), the others finish in order.
+39. deploy.ps1 for real (owner's yes): install 0.3.0 -> the About page and MCP server info
+   say 0.3.0; `-Rollback` brings the old build back; install again.
+
 ## Next concrete step
 
-Host-verify steps 8-36 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then milestone 6 (instrumentation, CI and gates).
+Push so CI runs for the first time and fix what it finds (WPF windows on a hosted runner,
+powershell.exe in the deploy test). Then host-verify steps 8-39 in blank Revit 2026 projects
+(owner switches RevitFlux on; install needs the owner's yes). Every milestone is built and
+tested off-host; none is host-verified yet, so nothing is production-ready.

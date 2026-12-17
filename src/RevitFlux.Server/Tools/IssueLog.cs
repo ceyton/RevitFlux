@@ -53,18 +53,40 @@ public static class IssueLog
             var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
             var kind = Classify(name, result.IsError == true, text);
             if (kind != null) Record(kind, name, args, text, watch);
+            Measure(name, request, kind != "error", null, watch, System.Text.Encoding.UTF8.GetByteCount(text));
             return result;
         }
         catch (OperationCanceledException)
         {
             Record("cancelled", name, args, "cancelled by the client", watch);
+            Measure(name, request, false, "Cancelled", watch, null);
             throw;
         }
         catch (Exception ex)
         {
             Record("error", name, args, ex.ToString(), watch);
+            Measure(name, request, false, "Exception", watch, null);
             throw;
         }
+    }
+
+    /// <summary>End-to-end time and reply size of one call, as the server sees it (the model
+    /// provider's time is not in it). Anonymized: tool and action names only.</summary>
+    private static void Measure(string tool, RequestContext<CallToolRequestParams> request, bool ok, string? code, Stopwatch watch, long? bytes)
+    {
+        string? action = null;
+        var arguments = request.Params?.Arguments;
+        if (arguments != null)
+        {
+            if (arguments.TryGetValue("action", out var a) && a.ValueKind == JsonValueKind.String) action = a.GetString();
+            else if (arguments.TryGetValue("args", out var inner) && inner.ValueKind == JsonValueKind.Object
+                     && inner.TryGetProperty("action", out var ia) && ia.ValueKind == JsonValueKind.String) action = ia.GetString();
+        }
+        RevitFlux.Server.Metrics.MetricsLog.Record(new RevitFlux.Server.Metrics.CallMetric
+        {
+            Source = "server", Tool = tool, Action = RevitFlux.Server.Metrics.MetricsLog.SafeAction(action),
+            Ok = ok, Code = code, Ms = watch.ElapsedMilliseconds, Bytes = bytes
+        });
     }
 
     public static string? Classify(string tool, bool isError, string text)

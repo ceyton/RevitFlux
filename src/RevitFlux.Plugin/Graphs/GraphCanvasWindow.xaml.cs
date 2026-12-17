@@ -1074,7 +1074,7 @@ public partial class GraphCanvasWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
         {
             _sideQueued = false;
-            if (LayersScroll.Visibility == Visibility.Visible) FillLayers();
+            if (LayersScroll.Visibility == Visibility.Visible && !MarkLayerSelection()) FillLayers();
             ShowProperties();
         }));
     }
@@ -1083,9 +1083,27 @@ public partial class GraphCanvasWindow : Window
     /// Every node, last added on top as in Figma's layers. A click selects it and brings it into
     /// view, Ctrl or Shift adds to the selection; the eye turns an action node off or on.
     /// </summary>
+    private readonly Dictionary<string, Button> _layerRows = new Dictionary<string, Button>();
+    private string _layerKey = "";
+
+    /// <summary>What the layer rows show besides selection: when it is unchanged a selection
+    /// only moves the highlight (200 rows are not rebuilt on every click).</summary>
+    private string LayerKey() => string.Join("\n", _canvas.Graph.Nodes.Select(n => n.Id + "|" + n.DisplayTitle + "|" + _muted.Contains(n.Id)));
+
+    /// <summary>Moves the selection highlight in the existing rows; false when they must be rebuilt.</summary>
+    private bool MarkLayerSelection()
+    {
+        if (_layerRows.Count == 0 || _layerKey != LayerKey()) return false;
+        var selected = new HashSet<string>(_canvas.Selection);
+        foreach (var pair in _layerRows) pair.Value.Tag = selected.Contains(pair.Key) ? "selected" : null;
+        return true;
+    }
+
     private void FillLayers()
     {
         LayerList.Children.Clear();
+        _layerRows.Clear();
+        _layerKey = LayerKey();
         var nodes = _canvas.Graph.Nodes;
         if (nodes.Count == 0)
         {
@@ -1139,6 +1157,7 @@ public partial class GraphCanvasWindow : Window
             };
             row.MouseDoubleClick += (_, _) => _canvas.FitSelection();
             LayerList.Children.Add(row);
+            _layerRows[id] = row;
         }
     }
 

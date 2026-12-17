@@ -5,7 +5,7 @@
 RevitFlux is a Revit add-in and an MCP server. Together they let an assistant such as Claude read a model, change it, and
 document it with dedicated tools, while you stay in control of what runs.
 
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 ![Revit](https://img.shields.io/badge/Revit-2024%20%7C%202025%20%7C%202026-0696D7)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -46,7 +46,7 @@ Several Revits (also different versions) can run RevitFlux at once: each serves 
 
 ## Requirements
 
-- Windows with Autodesk Revit 2024, 2025 or 2026
+- Windows with Autodesk Revit 2023, 2024, 2025 or 2026
 - .NET SDK 8.0 or later, to build
 - An MCP client, for example Claude Code or Claude Desktop
 
@@ -151,8 +151,19 @@ that returns `result.ToLean()`. Destructive tools need a `dryRun` option and a c
 
 ## Status
 
-Version 0.1.0, early release. Tested live in Revit 2024 and 2026; the Revit 2025 build compiles but has not been tested
-in Revit. Try RevitFlux on a copy of a model first.
+Version 0.3.0, early release: one version for the add-in, tools and server (`src/Directory.Build.props`). Try RevitFlux on
+a copy of a model first.
+
+| Revit | Runtime | Builds | Installed by `deploy.ps1` | Tested in Revit |
+|---|---|---|---|---|
+| 2023 | .NET Framework 4.8 | add-in and tools | yes | installed once by hand, not tested |
+| 2024 | .NET Framework 4.8 | everything (CI) | yes | earlier releases; 0.3.0 not yet |
+| 2025 | .NET 8 | add-in and tools | yes | no |
+| 2026 | .NET 8 | everything (CI) | yes | earlier releases; 0.3.0 not yet |
+| 2027 | .NET 10 | add-in only (tools: gbXML export does not compile) | no | no |
+
+What "tested" covers, test by test, is in [docs/checkpoint.md](docs/checkpoint.md); timings are in
+[docs/benchmarks.md](docs/benchmarks.md).
 
 ## License
 

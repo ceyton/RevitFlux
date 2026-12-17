@@ -328,7 +328,7 @@ public class ModelIndexTests
     // ---- Scale
 
     /// <summary>200,000 elements: 40,000 doors with a tag each, walls, rooms, 400 plans on 400 sheets.</summary>
-    private static ModelIndex Synthetic200k(out double buildMs)
+    internal static ModelIndex Synthetic200k(out double buildMs)
     {
         var index = new ModelIndex();
         var sw = Stopwatch.StartNew();

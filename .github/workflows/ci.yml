@@ -1,0 +1,71 @@
+# Builds and tests RevitFlux on Windows without Revit (the Revit API comes from NuGet).
+# Compile-only targets are marked as such; nothing here proves behaviour inside Revit
+# (see docs/checkpoint.md, "Host verification steps"). Benchmarks are skipped here:
+# run them locally with REVITFLUX_BENCH=1 (docs/benchmarks.md).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test (Revit ${{ matrix.revit }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        revit: ['24', '26']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build solution
+        run: dotnet build RevitFlux.sln -c "Debug R${{ matrix.revit }}"
+      - name: Test
+        run: dotnet test src/RevitFlux.Tests/RevitFlux.Tests.csproj -c "Debug R${{ matrix.revit }}" --no-build --logger "trx;LogFileName=tests-R${{ matrix.revit }}.trx" --logger "console;verbosity=normal"
+      - name: Test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-R${{ matrix.revit }}
+          path: src/RevitFlux.Tests/TestResults/*.trx
+
+  compile:
+    name: Compile only (Revit 2023, 2025, 2027)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Revit 2023 add-in and tools
+        run: |
+          dotnet build src/RevitFlux.Tools -c "Debug R23"
+          dotnet build src/RevitFlux.Plugin -c "Debug R23"
+      - name: Revit 2025 add-in and tools
+        run: |
+          dotnet build src/RevitFlux.Tools -c "Debug R25"
+          dotnet build src/RevitFlux.Plugin -c "Debug R25"
+      - name: Revit 2027 add-in
+        run: dotnet build src/RevitFlux.Plugin -c "Debug R27"
+      # Known: the gbXML export in BatchExportTool does not compile against the 2027 API.
+      - name: Revit 2027 tools (known failure, reported only)
+        continue-on-error: true
+        run: dotnet build src/RevitFlux.Tools -c "Debug R27"

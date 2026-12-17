@@ -108,6 +108,7 @@ public class RevitFluxApp : IExternalApplication
             // Create thread dispatcher for Revit main thread execution
             var executionHandler = new ToolExecutionHandler();
             var externalEvent = ExternalEvent.Create(executionHandler);
+            executionHandler.RaiseAgain = () => externalEvent.Raise();
             var dispatcher = new RevitThreadDispatcher(executionHandler, externalEvent, JournalPath(application));
             _router.SetDispatcher(dispatcher);
 
