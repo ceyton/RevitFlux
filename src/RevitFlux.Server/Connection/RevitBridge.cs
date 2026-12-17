@@ -232,6 +232,9 @@ public sealed class RevitConnectionManager
     /// <summary>idempotencyKey given through run_tool: the plugin runs a write with the same key once.</summary>
     public static readonly AsyncLocal<string?> RequestedKey = new();
 
+    /// <summary>ifRevision given through run_tool: the plugin runs the write only at that model revision.</summary>
+    public static readonly AsyncLocal<long?> RequestedRevision = new();
+
     /// <summary>
     /// Set by batch_execute while it runs each wrapper: the call is recorded instead of sent,
     /// and all of them go to Revit together.
@@ -301,6 +304,8 @@ public sealed class RevitConnectionManager
             parameters["waitSeconds"] = wait;
         if (RequestedKey.Value is string key && parameters["idempotencyKey"] == null)
             parameters["idempotencyKey"] = key;
+        if (RequestedRevision.Value is long revision && parameters["ifRevision"] == null)
+            parameters["ifRevision"] = revision;
         await _mutex.WaitAsync(ct);
         try
         {

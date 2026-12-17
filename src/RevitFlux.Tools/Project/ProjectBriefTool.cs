@@ -69,6 +69,7 @@ public class ProjectBriefTool : ICortexTool
         try { b.Workflows = new GraphStore().List().OrderByDescending(g => g.ModifiedUtc).Select(g => g.Name).ToList(); }
         catch (Exception) { b.NotRead.Add("saved workflows"); }
 
+        b.Revision = session.ModelRevision;
         var brief = ProjectBrief.Build(b);
 
         // Remember the link placements seen now: the next brief compares with these.

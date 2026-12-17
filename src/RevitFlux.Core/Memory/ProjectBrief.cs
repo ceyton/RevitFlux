@@ -27,6 +27,8 @@ public sealed class BriefInputs
     public List<string> Workflows { get; set; } = new List<string>();
     /// <summary>UniqueId → element id in this session (null when gone), for click-to-locate.</summary>
     public Func<string, long?> IdOf { get; set; } = _ => null;
+    /// <summary>The model revision now: a later write with ifRevision runs only while it is unchanged.</summary>
+    public long? Revision { get; set; }
     /// <summary>Model index status when one is built (coverage of the evidence below).</summary>
     public JObject? Index { get; set; }
     /// <summary>Run id → outputs a changed input affects, each with its evidence path.</summary>
@@ -69,6 +71,7 @@ public static class ProjectBrief
     private static JObject Compose(BriefInputs b, int keep)
     {
         var o = new JObject { ["model"] = b.Title };
+        if (b.Revision != null) o["revision"] = b.Revision;
         var id = b.Identity;
         if (id.IsSession) o["memory"] = "until this model closes (not saved)";
         if (id.Note != null) o["identity"] = id.Note;

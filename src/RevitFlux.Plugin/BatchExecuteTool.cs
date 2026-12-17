@@ -69,7 +69,8 @@ public sealed class BatchExecuteTool : ICortexTool, ICommandTimeoutTool
                     step =>
                     {
                         if (report != null) report.Tool = step.Tool;
-                        return tools[step.Index].Execute((JObject)step.Args.DeepClone(), session);
+                        // The shared action path: a call that says success:false is a failed step.
+                        return _router.RunInline(step.Tool, (JObject)step.Args.DeepClone(), Core.Execution.ActionOrigin.Batch);
                     },
                     report == null ? null : step => new StepTracker(report.BeginStep(), step, doc));
             }

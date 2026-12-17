@@ -61,7 +61,7 @@ the 2027 API (pre-existing, untouched).
   tool -> CallReport -> history -> Canvas) written down.
 - Instrumentation (queue wait, host-thread time) from milestone 6.
 
-## Milestone 2: one execution path (built and tested, not host-verified; two leftovers)
+## Milestone 2: one execution path (built and tested, not host-verified)
 
 Built, with synthetic tests (39 new):
 
@@ -89,12 +89,25 @@ Second block (45 new tests):
 | Task view: each write leaves steps Scope / Plan / Preview / Approval / Run / Check / Undo; the door workflow's preview and apply share the plan digest as one task; the row details show the whole trail (panel only, never in replies) | `Core/Tasks/TaskTrail.cs`, `CallReport.NoteStep/TaskKey`, queue `NoteSteps`, `TagFromExample`, `StatusPanel.StepList` | TaskTrailTests |
 | Job ids are unique per process (a re-made queue never reuses one) | `ToolRequestQueue._counter` static | TaskTrailTests |
 
-Still not done in milestone 2: revision/selection/links/phase dependencies are modelled but
-only the document is enforced at write time; one shared action contract for direct calls,
-batch and graph (graph nodes run inside GraphTool); delegation covers only operations that
-consult `Authority` (door tagging), other writes keep their own confirmation.
+Third block, the leftovers (23 new tests; 811 pass on R24 and R26):
 
-Tests now: 732 pass on R24 and R26, 0 skipped. Builds: sln R24/R26, Tools + Plugin R23, Plugin R27.
+| Capability | Where | Evidence |
+|---|---|---|
+| Model revision as the assistant sees it: moved by every committed, undone or redone change of the active model; not by previews (queue sets `InPreview`) or paused probes; returned as `modelChanges.revision`, in `project_brief` and `document state` | `CortexSession.ModelRevision`, `DocumentChangeWatcher.NoteRevision`, `ToolRequestQueue.Attach` | AChange_ReportsTheNewRevision, Preview_RunsWithAStaleRevision_AndDoesNotMoveIt |
+| `ifRevision` (run_tool, any write): runs only at that revision, else refused with the current one; the tool never sees it; not a number = invalid input | `ActionContract.TakeExpectedRevision/ScopeProblem`, server `RequestedRevision` | IfRevision_RunsOnlyAtThatRevision, IfRevision_ThatIsNotANumber |
+| Selection and active-view dependencies enforced at write time: a write that acts on the selection (`scope: selection`, `useSelection`) or draws in the active view (no viewId; operate_element hide/isolate/...; `scope: active_view`) is refused when that moved while it waited; writes that name their elements or view are not; previews and reads never are. Selection tracked by `UIApplication.SelectionChanged` (2023+) | `ActionContract.DependenciesOf`, `ToolRequest.DependsOn`, `RevitFluxApp.OnSelectionChanged` | DependenciesOf (7 cases), SelectionWrite_IsRefused..., ActiveViewWrite_IsRefused..., Reads_AreNeverRefusedForDrift |
+| One action contract for direct calls, batch calls and graph nodes: same blocked tools (scripts, nesting, save), same preview/apply rule, same exception handling, and a reply with top-level `success: false` is a failed step in a batch too (was: counted as done) | `Core/Execution/ActionContract.cs`, `CortexRouter.RunInline`, `BatchExecuteTool`, `GraphTool.RunNode` | Blocked_IsTheSameRuleForBatchAndGraph, Inline_AReplyThatSaysItFailed... |
+
+Behaviour changes: a batch call whose reply says `success: false` now fails the step (an atomic
+batch rolls back); queued writes on the selection or active view can be refused ("Nothing was
+changed"); `modelChanges` gains `revision`.
+
+Still not done in milestone 2: links and phase dependencies are modelled, not enforced (link
+moves and phase edits do move the revision, so `ifRevision` catches them); canvas runs call
+GraphTool on Revit's thread without the queue (they act on the active model by design);
+delegation covers only operations that consult `Authority` (door tagging).
+
+Tests now: 811 pass on R24 and R26, 0 skipped. Builds: sln R24/R26, Tools + Plugin R23, Plugin R27.
 
 ## Milestone 3: project understanding (built and tested, not host-verified)
 
@@ -179,9 +192,13 @@ Not done in milestone 3:
    Delete the tag: it leaves the index; undo: it comes back. Revit stays responsive while a
    larger model builds (status shows progress; overruns 0 or few).
 
+19. Write dependencies: select two walls, queue `add_prefix_suffix scope:selection dryRun:false`
+   behind a 10 s job (`run_tool ... waitSeconds`), change the selection meanwhile -> refused,
+   nothing renamed. `set_element_parameters` with `ifRevision` from the last reply runs; after
+   moving a wall by hand the same call is refused with the new revision. A dry run does not
+   move the revision (`document state` before/after).
+
 ## Next concrete step
 
-Host-verify steps 8-18 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then the M2 leftovers (revision/selection dependencies at write time;
-graph nodes through the shared action path), then milestone 4 (Live as preview, repeated
-runs that keep hand edits).
+Host-verify steps 8-19 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then milestone 4 (Live as preview, repeated runs that keep hand edits).

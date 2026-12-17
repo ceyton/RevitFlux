@@ -131,6 +131,9 @@ public sealed class CallReport
     /// <summary>Ignores changes and warnings until disposed: for a trial run a tool commits and
     /// then rolls back (a delete probe, a temporary crop). Its rollback cannot be matched
     /// reliably, and a modification it undid would otherwise still count.</summary>
+    /// <summary>A probe or temporary change is running: its changes are not the call's.</summary>
+    public bool IsPaused => _paused > 0;
+
     public IDisposable Pause()
     {
         _paused++;

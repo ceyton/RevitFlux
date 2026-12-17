@@ -445,26 +445,15 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
     private ToolOutcome RunNode(GraphNode node, JObject args, CortexSession session, CallReport? report, Document doc)
     {
         var name = node.Tool!;
-        if (name is "graph" or "send_code_to_revit")
-            return ToolOutcome.Fail(name == "graph" ? "A graph cannot run another graph" : "Scripts cannot run inside a graph: call send_code_to_revit directly");
-        // A graph run applies: a node's recorded dryRun never turns it into a silent preview,
-        // and a node that cannot apply here is refused, never run in another mode.
-        args = PreviewPolicy.ForMode(name, args, _router.IsToolReadOnly(name), CallMode.Apply, out var modeError);
-        if (modeError != null) return ToolOutcome.Fail($"{name}: {modeError}");
-        var problem = _router.BatchProblem(name, args, out var tool);
-        if (problem != null) return ToolOutcome.Fail($"{name}: {problem}");
         if (report != null) report.Tool = name;
 
+        // The shared action path (same as a direct call and a batch call). A graph run applies:
+        // a node's recorded dryRun never turns it into a silent preview, and a node that cannot
+        // apply here is refused, never run in another mode. Scripts and graphs are refused.
         using var step = report?.BeginStep();
-        CortexResult<object> r;
-        try { r = tool!.Execute(args, session); }
-        catch (Exception ex) { r = CortexResult<object>.Fail(CortexErrorCode.Unknown, $"{name} failed: {ex.Message}"); }
+        var r = _router.RunInline(name, args, Core.Execution.ActionOrigin.Graph, CallMode.Apply);
         if (!r.Success) return ToolOutcome.Fail(r.Error?.Message ?? "Failed");
-
         var data = r.Data == null ? null : r.Data as JToken ?? JToken.FromObject(r.Data);
-        // A tool can report success while every item failed: its data says so.
-        if (data is JObject o && o["success"]?.Type == JTokenType.Boolean && !o["success"]!.Value<bool>())
-            return ToolOutcome.Fail(o["error"]?.ToString() ?? o["message"]?.ToString() ?? "Failed");
 
         var outcome = new ToolOutcome { Success = true, Result = data };
         if (step != null)

@@ -166,11 +166,30 @@ public class CortexSession
     /// <summary>The active view, set by the plugin on view activation.</summary>
     public long? ActiveViewId { get; set; }
 
+    /// <summary>
+    /// The active model's revision as the assistant sees it: bumped by every committed, undone
+    /// or redone change, never by a preview or probe that was rolled back. Replies that changed
+    /// the model carry it; a write sent with ifRevision runs only while it is unchanged.
+    /// </summary>
+    public long ModelRevision => Interlocked.Read(ref _modelRevision);
+    private long _modelRevision;
+    public long BumpModelRevision() => Interlocked.Increment(ref _modelRevision);
+
+    /// <summary>True while a preview runs (its changes are rolled back): the revision stays.</summary>
+    public bool InPreview { get => Volatile.Read(ref _inPreview) != 0; set => Volatile.Write(ref _inPreview, value ? 1 : 0); }
+    private int _inPreview;
+
+    /// <summary>Bumped when Revit's selection changes (SelectionChanged, Revit 2023+).</summary>
+    public long SelectionVersion => Interlocked.Read(ref _selectionVersion);
+    private long _selectionVersion;
+    public long BumpSelectionVersion() => Interlocked.Increment(ref _selectionVersion);
+
     /// <summary>The scope a request made now would bind to; null without an active model.</summary>
     public ScopeToken? CurrentScope()
     {
         var doc = DocumentToken;
-        return doc == null ? null : new ScopeToken(InstanceId, ConnectionGeneration, doc, ModelIdentity, DocumentVersion, ActiveViewId);
+        return doc == null ? null : new ScopeToken(InstanceId, ConnectionGeneration, doc, ModelIdentity, ModelRevision, ActiveViewId,
+            selectionDigest: "s" + SelectionVersion);
     }
 
     /// <summary>Who may change what: Inspect, Review (default) or a short Delegated policy.</summary>

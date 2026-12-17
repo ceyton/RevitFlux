@@ -61,7 +61,7 @@ public static class ToolCatalog
     public static async Task<CallToolResult> RunTool(
         RequestContext<CallToolRequestParams> context,
         [Description("Tool name")] string name,
-        [Description("Arguments object for that tool; waitSeconds (any tool) returns a job id if not done by then; idempotencyKey (any write) runs it once, a resend returns the first outcome")] JsonElement? arguments = null,
+        [Description("Arguments object for that tool; waitSeconds (any tool) returns a job id if not done by then; idempotencyKey (any write) runs it once, a resend returns the first outcome; ifRevision (any write) runs it only if the model is still at that revision (modelChanges.revision)")] JsonElement? arguments = null,
         CancellationToken ct = default)
     {
         // send_code_to_revit must be called directly, so a client rule on it cannot be bypassed
@@ -98,6 +98,14 @@ public static class ToolCatalog
             key = k.GetString();
             args.Remove("idempotencyKey");
         }
+        long? ifRevision = null;
+        if (args.TryGetValue("ifRevision", out var rv))
+        {
+            if (rv.ValueKind != JsonValueKind.Number || !rv.TryGetInt64(out var n) || n < 0)
+                return Error("ifRevision must be a model revision: a whole number from modelChanges.revision, project_brief or document state.");
+            ifRevision = n;
+            args.Remove("ifRevision");
+        }
 
         // Invoking the tool directly skips the call filter, so check here too.
         if (ArgumentCheck.Problems(tool.ProtocolTool, args) is { } problems) return Error(problems);
@@ -105,6 +113,7 @@ public static class ToolCatalog
         context.Params = new CallToolRequestParams { Name = name, Arguments = args };
         Connection.RevitConnectionManager.RequestedWait.Value = wait;
         Connection.RevitConnectionManager.RequestedKey.Value = key;
+        Connection.RevitConnectionManager.RequestedRevision.Value = ifRevision;
         try
         {
             return await tool.InvokeAsync(context, ct);
@@ -113,6 +122,7 @@ public static class ToolCatalog
         {
             Connection.RevitConnectionManager.RequestedWait.Value = null;
             Connection.RevitConnectionManager.RequestedKey.Value = null;
+            Connection.RevitConnectionManager.RequestedRevision.Value = null;
         }
     }
 

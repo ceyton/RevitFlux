@@ -34,6 +34,12 @@ public sealed class ToolRequest
     /// <summary>The caller's idempotency key (taken out of the arguments): a write with the same
     /// key runs once; a resend gets the first outcome.</summary>
     public string? IdempotencyKey { get; internal set; }
+    /// <summary>What the write depends on beyond its model (selection, active view, revision).</summary>
+    public Tasks.ScopeDependency DependsOn { get; internal set; } = Tasks.ScopeDependency.Document;
+    /// <summary>The revision the caller planned against (ifRevision, taken out of the arguments).</summary>
+    public long? ExpectedRevision { get; internal set; }
+    /// <summary>ifRevision was not a whole number: the request is refused before it runs.</summary>
+    internal string? ArgumentProblem { get; set; }
     public CortexResult<object>? Result { get; internal set; }
     internal ToolRequestState State = ToolRequestState.Queued;
     /// <summary>The caller chose not to wait (waitSeconds); the request still runs and its
@@ -87,13 +93,20 @@ public sealed class ToolRequestQueue
     public Func<ToolRequest, bool>? IsWrite { get; set; }
 
     /// <summary>Why the request may no longer run in the current scope; null when it may.</summary>
+    /// <remarks>
+    /// Reads always run. Writes never run in another model, Revit or connection. A write that
+    /// acts on the selection or the active view is refused when that moved on while it waited;
+    /// one sent with ifRevision is refused when the model changed since. Previews are only
+    /// checked for the model: they change nothing.
+    /// </remarks>
     public string? ScopeProblem(ToolRequest request)
     {
-        if (request.Scope == null) return null;
+        if (request.ArgumentProblem != null) return request.ArgumentProblem;
         if (IsWrite != null && !IsWrite(request)) return null;
-        var drift = request.Scope.Drift(request.Session.CurrentScope(), Tasks.ScopeDependency.Document);
-        return drift.Count == 0 ? null
-            : $"Not run: {string.Join("; ", drift)} since this change was requested. Nothing was changed; ask again in the current model.";
+        var preview = PreviewPolicy.Resolve(request.Tool.Name, request.Input, readOnlyTool: false).Mode == CallMode.Preview;
+        var on = preview ? Tasks.ScopeDependency.Document : request.DependsOn;
+        return Execution.ActionContract.ScopeProblem(request.Scope, request.Session.CurrentScope(), on,
+            preview ? null : request.ExpectedRevision, request.Session.ModelRevision);
     }
 
     public ToolRequestQueue(Action<ToolRequest, CortexResult<object>>? completedAfterTimeout = null)
@@ -109,6 +122,10 @@ public sealed class ToolRequestQueue
             Scope = session.CurrentScope(),
             IdempotencyKey = TakeKey(input)
         };
+        request.ArgumentProblem = Execution.ActionContract.TakeExpectedRevision(input, out var expected);
+        request.ExpectedRevision = expected;
+        request.DependsOn = Execution.ActionContract.DependenciesOf(tool.Name, input)
+            | (expected != null ? Tasks.ScopeDependency.Revision : Tasks.ScopeDependency.None);
         lock (_lock) _queue.Enqueue(request);
         return request;
     }
@@ -403,14 +420,21 @@ public sealed class ToolRequestQueue
             scopeProblem = ScopeProblem(request);
             CortexResult<object> Execute() => request.Tool.Execute(request.Input, request.Session);
             if (scopeProblem != null)
-                result = CortexResult<object>.Fail(CortexErrorCode.PermissionDenied, scopeProblem);
+                result = CortexResult<object>.Fail(request.ArgumentProblem != null ? CortexErrorCode.InvalidInput : CortexErrorCode.PermissionDenied, scopeProblem);
             else if (Admit(request, out journalKey) is { } answered)
             {
                 result = answered;
                 journalAnswered = true;
             }
             else
-                result = Around != null ? Around(request, Execute) : Execute();
+            {
+                // A preview's changes are rolled back: they never move the model revision.
+                var preview = PreviewPolicy.Resolve(request.Tool.Name, request.Input, readOnlyTool: false).Mode == CallMode.Preview;
+                var wasPreview = request.Session.InPreview;
+                request.Session.InPreview = wasPreview || preview;
+                try { result = Around != null ? Around(request, Execute) : Execute(); }
+                finally { request.Session.InPreview = wasPreview; }
+            }
         }
         catch (Exception ex)
         {
@@ -429,7 +453,7 @@ public sealed class ToolRequestQueue
             var detail = report.ToDetail(trail);
             if (!detail.IsEmpty) request.Activity.Detail = detail;
         }
-        result = Attach(result, CallReport.End());
+        result = Attach(result, CallReport.End(), request.Session.ModelRevision);
 
         bool abandoned, detached;
         lock (_lock)
@@ -457,11 +481,13 @@ public sealed class ToolRequestQueue
     /// error context of a failure (a script can commit some work and then fail). A result
     /// that is not a JSON object is returned unchanged.
     /// </summary>
-    internal static CortexResult<object> Attach(CortexResult<object> result, CallReport? report)
+    internal static CortexResult<object> Attach(CortexResult<object> result, CallReport? report, long? revision = null)
     {
         if (report == null || report.IsEmpty) return result;
         var extra = new JObject();
         report.WriteTo(extra);
+        // The model's revision after a change: a later write can say ifRevision to run only on this state.
+        if (revision != null && extra["modelChanges"] is JObject changes) changes["revision"] = revision;
         return CortexResult<object>.WithFields(result, extra);
     }
 }

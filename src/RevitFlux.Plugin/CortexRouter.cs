@@ -106,13 +106,35 @@ public class CortexRouter
     /// Why a call cannot go in a batch_execute, or null. Same gates as a direct call, and no
     /// nested batches, scripts (they must be called directly), job lookups or saves.
     /// </summary>
-    public string? BatchProblem(string toolName, JObject input, out ICortexTool? tool)
+    public string? BatchProblem(string toolName, JObject input, out ICortexTool? tool) =>
+        InlineProblem(toolName, input, Core.Execution.ActionOrigin.Batch, out tool);
+
+    /// <summary>
+    /// Runs one tool inside another call (a batch call or a graph node) through the shared
+    /// action contract: the same refusals, preview/apply rule and reading of the reply as a
+    /// direct call. <paramref name="mode"/> Apply forces a node's recorded dryRun off (a graph
+    /// run applies); null keeps the call's own choice (a batch).
+    /// </summary>
+    public CortexResult<object> RunInline(string toolName, JObject args, Core.Execution.ActionOrigin origin, CallMode? mode = null)
+    {
+        if (mode is { } m)
+        {
+            args = PreviewPolicy.ForMode(toolName, args, IsToolReadOnly(toolName), m, out var modeError);
+            if (modeError != null) return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"{toolName}: {modeError}");
+        }
+        var problem = InlineProblem(toolName, args, origin, out var tool);
+        if (problem != null) return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"{toolName}: {problem}");
+        // Inline: the batch or graph was checked for its model when it was queued; inner steps
+        // are not refused for changes an earlier step made, but never run in another model.
+        if (_session.DocumentToken == null && tool!.RequiresDocument)
+            return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"{toolName}: no model is open");
+        return Core.Execution.ActionContract.Execute(tool!, args, _session);
+    }
+
+    private string? InlineProblem(string toolName, JObject input, Core.Execution.ActionOrigin origin, out ICortexTool? tool)
     {
         tool = null;
-        if (toolName is "batch_execute" or "send_code_to_revit" or "get_job_result")
-            return "cannot run inside a batch";
-        if (toolName == "document" && string.Equals(input["action"]?.Value<string>(), "save", StringComparison.OrdinalIgnoreCase))
-            return "save cannot run inside a batch";
+        if (Core.Execution.ActionContract.Blocked(toolName, input, origin) is { } blocked) return blocked;
         if (!_tools.TryGetValue(toolName, out tool)) return "unknown tool";
         if (_disabledTools.Contains(toolName)) return "tool is disabled in Settings";
         if (tool.IsDynamic && !_session.Capabilities.IsToolEnabled(toolName)) return "not available for this document";

@@ -196,7 +196,10 @@ public class RevitFluxApp : IExternalApplication
             application.DialogBoxShowing -= OnDialogBoxShowing;
             application.Idling -= OnIdling;
             if (_uiApplication != null)
+            {
                 _uiApplication.ViewActivated -= OnViewActivated;
+                _uiApplication.SelectionChanged -= OnSelectionChanged;
+            }
 
             _cacheWatcher?.Dispose();
             _cacheWatcher = null;
@@ -513,6 +516,9 @@ public class RevitFluxApp : IExternalApplication
     /// model only and only once a tool built its index. Asks for the next idle call at once
     /// while work is left, so the index catches up without making Revit feel slow.
     /// </summary>
+    private void OnSelectionChanged(object? sender, Autodesk.Revit.UI.Events.SelectionChangedEventArgs e) =>
+        _session?.BumpSelectionVersion();
+
     private void RefreshIndex(Autodesk.Revit.UI.Events.IdlingEventArgs e)
     {
         try
@@ -537,6 +543,8 @@ public class RevitFluxApp : IExternalApplication
         if (_uiApplication != null)
         {
             _uiApplication.ViewActivated += OnViewActivated;
+            // A write that acts on the selection is refused when the selection moved on while it waited.
+            _uiApplication.SelectionChanged += OnSelectionChanged;
 
             // Store UIApplication in session for send_code_to_revit
             _session?.Store.Set("uiApplication", _uiApplication);

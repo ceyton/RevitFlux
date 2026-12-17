@@ -74,6 +74,12 @@ public class DocumentChangeWatcher : IDisposable
                 $"[RevitFlux] Cache invalidation failed on DocumentChanged: {ex.Message}");
         }
 
+        try { NoteRevision(e); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"[RevitFlux] Revision update failed: {ex.Message}");
+        }
+
         try { ForwardToIndex(e); }
         catch (Exception ex)
         {
@@ -87,6 +93,18 @@ public class DocumentChangeWatcher : IDisposable
         {
             System.Diagnostics.Trace.WriteLine($"[RevitFlux] Change report failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// The active model's revision moves with every change that stays: not while a preview runs
+    /// or a probe is paused (both are rolled back), not for another open document.
+    /// </summary>
+    private void NoteRevision(DocumentChangedEventArgs e)
+    {
+        if (_session.InPreview || CallReport.Current?.IsPaused == true) return;
+        var token = _tokenOf?.Invoke(e.GetDocument());
+        if (token != null && token != _session.DocumentToken) return;
+        _session.BumpModelRevision();
     }
 
     /// <summary>

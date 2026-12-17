@@ -36,7 +36,12 @@ public class DocumentTool : ICortexTool
         {
             switch (action)
             {
-                case "state": return CortexResult<object>.Ok(State(doc, uiApp));
+                case "state":
+                {
+                    var state = State(doc, uiApp);
+                    if (session.DocumentToken != null) state["revision"] = session.ModelRevision;
+                    return CortexResult<object>.Ok(state);
+                }
                 case "save": return Save(doc, input, session);
             }
             if (uiDoc == null || !uiDoc.Document.Equals(doc))
