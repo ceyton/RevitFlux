@@ -63,10 +63,7 @@ public sealed class GraphStore
         graph.Name = string.IsNullOrWhiteSpace(graph.Name) ? "Untitled" : graph.Name.Trim();
         Directory.CreateDirectory(Folder);
         var path = PathFor(graph.Name);
-        var temp = path + ".tmp";
-        File.WriteAllText(temp, graph.ToJson(), new UTF8Encoding(false));
-        if (File.Exists(path)) File.Delete(path);
-        File.Move(temp, path);
+        Storage.AtomicFile.WriteText(path, graph.ToJson());
         return path;
     }
 

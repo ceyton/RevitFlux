@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using ModelContextProtocol.Server;
 using Newtonsoft.Json.Linq;
 using RevitFlux.Server.Connection;
@@ -36,12 +37,13 @@ public static class StandardTools
     [McpServerTool(Name = "project_notes"), Description("Memory for the open model, kept between sessions on this computer: notes (conventions, decisions, where things are) and its audit score history. Read at the start of work on a model; add what the next session should know.")]
     public static async Task<string> ProjectNotes(
         RevitConnectionManager revit,
-        [Description("list | add | remove. Default list")] string action = "list",
+        [Description("list | add | remove | adopt (a copy takes its original's memory; the user confirms). Default list")] string action = "list",
         [Description("add: the note")] string? text = null,
         [Description("add: tags")] string[]? tags = null,
         [Description("list: words to find")] string? query = null,
         [Description("remove: note id")] int? id = null,
         [Description("list: notes. Default 30")] int? limit = null,
+        [Description("adopt: the model's key to take memory from. Default: the original of this copy")] string? from = null,
         CancellationToken ct = default)
     {
         var p = new JObject { ["action"] = action };
@@ -50,6 +52,7 @@ public static class StandardTools
         if (query != null) p["query"] = query;
         if (id != null) p["id"] = id;
         if (limit != null) p["limit"] = limit;
+        if (from != null) p["from"] = from;
         var result = await revit.ExecuteAsync("project_notes", p, ct);
         return result.ToLean();
     }
@@ -98,6 +101,55 @@ public static class StandardTools
         if (id != null) p["id"] = id;
         // A request waits for the user's answer in Revit.
         var result = await revit.ExecuteAsync("delegation", p, action == "request" ? 300 : 30, ct);
+        return result.ToLean();
+    }
+
+    [McpServerTool(Name = "decisions"), Description("The architect's rules for this model, kept between sessions: topic + value, where (scope), except where, why. Record what the architect says (add); a rule drives unattended work only after they approve it in Revit (approve). applicable: what to follow for a topic in a place. Observed/inferred kinds are suggestions, never rules. list | add | edit | approve | pin | forget | conflicts | applicable | export.")]
+    public static async Task<string> Decisions(
+        RevitConnectionManager revit,
+        [Description("Default list")] string action = "list",
+        [Description("add/applicable: what it decides, e.g. 'door tag type'. list: filter")] string? topic = null,
+        [Description("add/edit: what to do, e.g. 'Door Tag Small'")] string? value = null,
+        [Description("add: rule (default) | override (named elements) | observed | inferred")] string? kind = null,
+        [Description("add/edit: where, {levels, views (UniqueIds), areas ('west wing'), categories, elements (UniqueIds)}")] JsonElement? scope = null,
+        [Description("add/edit: places it does not apply, e.g. ['accessible rooms']")] string[]? except = null,
+        [Description("add/edit: elements it does not apply to (UniqueIds)")] string[]? exceptElements = null,
+        [Description("add/edit: why")] string? reason = null,
+        [Description("add: elements it was learned from (UniqueIds)")] string[]? sources = null,
+        [Description("add: observed/inferred, 0-1")] double? confidence = null,
+        [Description("add: id of the decision this replaces")] int? supersedes = null,
+        [Description("edit/approve/pin/forget: decision id")] int? id = null,
+        [Description("pin: false unpins")] bool? pinned = null,
+        [Description("applicable: {level, view, category, element, words: [room name, department, ...]}")] JsonElement? context = null,
+        [Description("applicable: approved rules only")] bool? unattended = null,
+        [Description("list: superseded too")] bool? all = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject { ["action"] = action };
+        if (topic != null) p["topic"] = topic;
+        if (value != null) p["value"] = value;
+        if (kind != null) p["kind"] = kind;
+        if (scope is { ValueKind: JsonValueKind.Object } sc) p["scope"] = JObject.Parse(sc.GetRawText());
+        if (except != null) p["except"] = new JArray(except);
+        if (exceptElements != null) p["exceptElements"] = new JArray(exceptElements);
+        if (reason != null) p["reason"] = reason;
+        if (sources != null) p["sources"] = new JArray(sources);
+        if (confidence != null) p["confidence"] = confidence;
+        if (supersedes != null) p["supersedes"] = supersedes;
+        if (id != null) p["id"] = id;
+        if (pinned != null) p["pinned"] = pinned;
+        if (context is { ValueKind: JsonValueKind.Object } cx) p["context"] = JObject.Parse(cx.GetRawText());
+        if (unattended != null) p["unattended"] = unattended;
+        if (all != null) p["all"] = all;
+        // approve waits for the architect's answer in Revit.
+        var result = await revit.ExecuteAsync("decisions", p, action == "approve" ? 300 : 30, ct);
+        return result.ToLean();
+    }
+
+    [McpServerTool(Name = "project_brief", ReadOnly = true), Description("Start here on a model: where the architect is (view, level, phase, selection, units, links, warnings), what is remembered (rules, notes, last audit), and what changed since the last verified work (ids to select; hand edits to keep). About 4 KiB.")]
+    public static async Task<string> ProjectBrief(RevitConnectionManager revit, CancellationToken ct = default)
+    {
+        var result = await revit.ExecuteAsync("project_brief", new JObject(), ct);
         return result.ToLean();
     }
 }

@@ -36,8 +36,7 @@ public sealed class NodeUsage
         if (_path == null) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            File.WriteAllText(_path, JsonConvert.SerializeObject(_counts));
+            Storage.AtomicFile.WriteText(_path, JsonConvert.SerializeObject(_counts));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }

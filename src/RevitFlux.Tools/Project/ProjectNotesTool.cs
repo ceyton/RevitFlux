@@ -23,24 +23,24 @@ public class ProjectNotesTool : ICortexTool
     public bool IsDynamic => false;
     public string Description => "Notes about this model kept between sessions (conventions, decisions, where things are), plus its audit score history.";
 
-    public static ProjectMemory Memory { get; set; } = ProjectMemory.Default();
-
-    /// <summary>The memory key of a model: central GUID when workshared, else its path. A model never saved
-    /// gets a session key (memory only): its title alone would join every new "Project1".</summary>
-    public static string KeyOf(Document doc)
+    /// <summary>The memory the tools and the add-in share.</summary>
+    public static ProjectMemory Memory
     {
-        string identity;
-        if (doc.IsWorkshared) identity = "central:" + doc.WorksharingCentralGUID;
-        else if (!string.IsNullOrEmpty(doc.PathName)) identity = "path:" + doc.PathName.ToLowerInvariant();
-        else return ProjectMemory.SessionPrefix + ProjectMemory.Key("unsaved:" + doc.Title, doc.Title);
-        return ProjectMemory.Key(identity, doc.Title);
+        get => ProjectMemory.Shared;
+        set => ProjectMemory.Shared = value;
     }
+
+    /// <summary>The memory key of the open model (see <see cref="ProjectIdentityRegistry"/>):
+    /// cloud and central GUIDs, else the path, checked against the model's origin so a copy or a
+    /// reused path never inherits memory; a model never saved gets a session key.</summary>
+    public static string KeyOf(Document doc, CortexSession session) => ModelIdentity.Resolve(doc, session).Key;
 
     public CortexResult<object> Execute(JObject input, CortexSession session)
     {
         var (doc, error) = ToolHelpers.RequireDocument(session);
         if (doc == null) return error!;
-        var key = KeyOf(doc);
+        var identity = ModelIdentity.Resolve(doc, session);
+        var key = identity.Key;
         var action = (input["action"]?.ToString() ?? "list").ToLowerInvariant();
         try
         {
@@ -59,6 +59,20 @@ public class ProjectNotesTool : ICortexTool
                         ? ToolHelpers.OkLean(new { removed = id })
                         : CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"No note {id}.");
                 }
+                case "adopt":
+                {
+                    // Carries a copy's original memory over, on the architect's word only.
+                    var from = input["from"]?.ToString();
+                    if (string.IsNullOrEmpty(from)) from = Memory.Identities.Find(key)?.CopyOf;
+                    var source = from == null ? null : Memory.Identities.Find(from);
+                    if (source == null || from == key)
+                        return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "Nothing to adopt: name the model (from: its key), or open a copy.");
+                    if (!session.RequestConfirmation($"use the notes and rules of \"{source.Title}\" in this model", 1,
+                            $"This model: {doc.Title}. Rules come over unapproved: they need approving again here.", critical: true))
+                        return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Not adopted. Nothing changed.");
+                    var count = Memory.Adopt(from!, key, source.Title);
+                    return ToolHelpers.OkLean(new { adopted = count, from = source.Title });
+                }
                 case "list":
                 {
                     var data = Memory.Load(key);
@@ -68,7 +82,10 @@ public class ProjectNotesTool : ICortexTool
                     return ToolHelpers.OkLean(new
                     {
                         model = doc.Title,
-                        kept = ProjectMemory.IsSessionKey(key) ? "until Revit closes: the model is not saved" : null,
+                        kept = ProjectMemory.IsSessionKey(key) ? "until this model closes: it is not saved" : null,
+                        identity = identity.Note,
+                        copyOf = identity.CopyOfKey,
+                        decisions = data.Decisions.Count(d => d.Status == DecisionStatus.Active) is var active and > 0 ? active : (int?)null,
                         notes = notes.Take(limit).Select(n => new { id = n.Id, text = n.Text, tags = n.Tags, at = n.At.ToString("yyyy-MM-dd") }).ToList(),
                         notesOmitted = notes.Count > limit ? notes.Count - limit : (int?)null,
                         audits = audits.Count > 0 ? audits.Select(r => new { at = r.At.ToString("yyyy-MM-dd HH:mm"), standard = r.Standard, score = r.Score, findings = r.Findings }).ToList() : null,
@@ -76,7 +93,7 @@ public class ProjectNotesTool : ICortexTool
                     });
                 }
                 default:
-                    return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"Unknown action '{action}'. Use list, add or remove.");
+                    return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"Unknown action '{action}'. Use list, add, remove or adopt.");
             }
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.IO.IOException or UnauthorizedAccessException)

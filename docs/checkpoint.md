@@ -96,6 +96,33 @@ consult `Authority` (door tagging), other writes keep their own confirmation.
 
 Tests now: 732 pass on R24 and R26, 0 skipped. Builds: sln R24/R26, Tools + Plugin R23, Plugin R27.
 
+## Milestone 3: project understanding (built and tested, not host-verified; index deferred)
+
+Built, with synthetic tests (40 new; 772 pass on Debug R24 and R26; sln R24/R26, Tools+Plugin R23, Plugin R27 build):
+
+| Capability | Where | Evidence |
+|---|---|---|
+| Safe storage: temp file + `File.Replace` with `.bak`, per-file named mutex (two Revits), damaged file set aside as `.corrupt-*` and the backup used (never silently emptied), busy files retried | `Core/Storage/AtomicFile.cs`; memory, standards, graphs, node usage | StorageAndIdentityTests (backup, damage, missing, 40 parallel updates) |
+| Durable identity: cloud project+model GUID > central GUID > path; detached models are not their central; CreationGUID (2024+) tells a Save As copy and another model at a known path; known models keep their key across renames; old keys unchanged | `Core/Memory/ProjectIdentity.cs`, `Tools/Utilities/ModelIdentity.cs`, `projects/identities.json` | identity tests (local copies share, copy, path reuse, 2023 without GUID, upgrade keeps keys) |
+| Unsaved models: memory per open document (session token), dropped on close, moved to the durable key on first save; two "Project1" never share | `ProjectMemory` session keys, `CortexRouter.OnDocumentClosed` | SessionMemory_DropsOnClose_AndMovesOnFirstSave, TwoUnsavedModels |
+| Copies: a copy starts empty and says so; `project_notes adopt` (critical dialog) brings notes and rules, approvals cleared | `ProjectNotesTool`, `ProjectMemory.Adopt` | Adopt_BringsNotesAndRules_ButNotTheirApproval |
+| Memory schema 2 with migration (schema 1 kept as `.v1`, older readers still read the file), files of one model under old titles merged once, `REVITFLUX_HOME` honoured | `Core/Memory/ProjectMemory.cs`, `StandardStore.Default` | migration, merge, damage, home tests |
+| Decisions: observed / inferred / rule / override, scope (levels, views by UniqueId, areas, categories, elements) and exceptions; precedence override > narrowest scope > newest, never a majority; observations are suggestions; only approved rules for unattended work; approve = critical dialog + revision check; edit clears approval; supersede keeps history; conflicts listed; export | `Core/Memory/Decisions.cs`, `DecisionActions.cs`, hidden tool `decisions` | west wing except accessible, precedence, outvote, conflicts, renamed view, approve/decline/changed-while-open, bad input changes nothing |
+| Verified runs: door-tag apply records inputs (doors) and outputs (tags) with geometric fingerprints (type, location, host, tagged element, link transform; not names or comments) | `Tools/Utilities/Fingerprint.cs`, `TagFromExample.RecordRun`, `Core/Memory/VerifiedRuns.cs` | Compare tests (changed input, hand-edited output, gone, budget never says unchanged) |
+| Project brief: view, level, phase, selection, units, links (not loaded, moved since last look), warnings, rules, notes, last audit, what changed since each verified run (ids to select; hand edits kept), unresolved writes, saved workflows, next steps; at most 4 KiB with omitted counts; one line in ServerInstructions | `Core/Memory/ProjectBrief.cs`, hidden tool `project_brief` | Brief_FitsIn4KiB_AndSaysWhatWasLeftOut, Brief_WarmBuild_IsFast (p95 < 250 ms, synthetic) |
+| Brief proof on synthetic data: scoped rule survives a restart, renamed view keeps it, one edited doorway and one moved link flagged with ids, a same-named project in another folder gets nothing | DecisionsAndBriefTests | Proof_RuleSurvivesRestart_DependentWorkFlagged_OtherProjectGetsNothing |
+
+Behaviour changes to tell the owner: memory files move to schema 2 on first write (a `.v1`
+copy stays); unsaved models no longer share memory by title, even within one Revit session;
+`project_notes` list says when memory lasts only until the model closes; standards follow
+`REVITFLUX_HOME` (default folder unchanged); ServerInstructions grew by one sentence.
+
+Not done in milestone 3:
+- Lazy per-model index and incremental updates (DocumentChanged): the brief reads live each time.
+- Fingerprints are recorded only by the door workflow; graph runs and audits do not yet record verified runs.
+- The brief's timing is synthetic; `Collect` on a large real model is not measured.
+- "Update keeps hand edits" is reported, not yet acted on (no update action).
+
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
 1. `get_project_info`: filePath empty, not workshared, no elements beyond the template.
@@ -129,8 +156,18 @@ Tests now: 732 pass on R24 and R26, 0 skipped. Builds: sln R24/R26, Tools + Plug
 13. Panel task view: door preview then apply -> the apply row shows Plan, Preview, Approval,
    Run, Check; a declined dialog shows Approval failed and no Run.
 
+14. `project_brief` in a blank project: view/level/units right, `memory` says until it closes;
+   close it, open a new blank one -> nothing remembered.
+15. `decisions add` (west wing, except accessible rooms) then `approve` -> critical dialog
+   even in Auto mode; Cancel leaves it unapproved; `applicable` with words.
+16. Door tags apply, then move one door and edit one tag by hand -> `project_brief`
+   `sinceLastRun` lists the door under inputsChanged and the tag under editedByHand; ids select.
+17. Save the blank project to a temp folder (owner's yes) -> memory moves to the file key;
+   Save As a second name -> brief says copy; `project_notes adopt` asks, then brings notes.
+
 ## Next concrete step
 
-Host-verify steps 8-13 in blank Revit 2026 projects (owner switches RevitFlux on, install
-needs the owner's yes). Then the milestone 2 leftovers (revision/selection dependencies at
-write time; graph nodes through the shared action path), then milestone 3.
+Host-verify steps 8-17 in blank Revit 2026 projects (owner switches RevitFlux on, install
+needs the owner's yes). Then milestone 3's lazy index (DocumentChanged, incremental) and
+the M2 leftovers (revision/selection dependencies at write time; graph nodes through the
+shared action path), then milestone 4.

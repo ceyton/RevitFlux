@@ -66,7 +66,7 @@ public class AuditModelTool : ICortexTool
             if (doc == null) return error!;
             return action switch
             {
-                "run" => Run(doc, input),
+                "run" => Run(doc, input, session),
                 "fix" => Fix(doc, input, session),
                 "learn" => Learn(doc, input),
                 _ => CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"Unknown action '{action}'. Use run, fix, learn, standards, get, save or delete.")
@@ -86,7 +86,7 @@ public class AuditModelTool : ICortexTool
 
     // ---------- Run ----------
 
-    private static CortexResult<object> Run(Document doc, JObject input)
+    private static CortexResult<object> Run(Document doc, JObject input, CortexSession session)
     {
         var standard = Store.Load(input["standard"]?.ToString());
         if (standard == null) return NotFound(input);
@@ -105,7 +105,7 @@ public class AuditModelTool : ICortexTool
         {
             try
             {
-                var key = ProjectNotesTool.KeyOf(doc);
+                var key = ProjectNotesTool.KeyOf(doc, session);
                 previous = ProjectNotesTool.Memory.Load(key).Audits.LastOrDefault(a => a.Standard == report.Standard)?.Score;
                 ProjectNotesTool.Memory.RecordAudit(key, doc.Title, new RevitFlux.Core.Memory.AuditRecord
                     { At = DateTime.Now, Standard = report.Standard, Score = report.Score, Findings = report.Findings.Count });

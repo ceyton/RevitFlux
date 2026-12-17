@@ -20,7 +20,8 @@ builder.Services
             Version = "0.2.0"
         };
         options.ServerInstructions =
-            "Core Revit tools are listed; use find_tools then run_tool for everything else. Query narrowly: filter by " +
+            "Core Revit tools are listed; use find_tools then run_tool for everything else. On a model, start with run_tool " +
+            "project_brief (what is remembered and what changed); record the architect's rules with decisions. Query narrowly: filter by " +
             "category and limit counts. Lists come as tables: \"same\" holds values shared by every row. A _preview result is " +
             "incomplete. Use dryRun before destructive or bulk changes. send_code_to_revit is a LAST RESORT: only when no " +
             "dedicated tool fits, and after the user's explicit consent. " +

@@ -4,6 +4,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitFlux.Core.Execution;
+using RevitFlux.Core.Memory;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tasks;
@@ -109,11 +110,46 @@ internal static class TagFromExample
         report?.NoteStep(TaskStage.Execute, StepState.Done, $"{created.Count} tag(s) placed in one undo step");
         report?.NoteStep(TaskStage.Verify, StepState.Done, "every new tag is where the plan put it, of the example's type");
         var body = Describe(plan, view, preview: false);
+        if (RecordRun(doc, session, view, exampleTag, plan, created.Values) is { } memoryNote) body["memory"] = memoryNote;
         if (decision?.PolicyId != null) body["approvedBy"] = delegationEnded ? "delegation (now ended: new warnings)" : "delegation";
         body["created"] = new JArray(created.Values);
         body["verified"] = true;
         body["unresolved"] = new JArray(plan.Of(DoorTagStatus.Unresolved).Select(i => Item(i)));
         return CortexResult<object>.Ok(body);
+    }
+
+    /// <summary>
+    /// Keeps the verified state for the next session: the doors (inputs) and their tags (outputs)
+    /// with fingerprints, so "what changed since" can say which doors moved and which tags someone
+    /// edited. Returns a note when it could not be kept (the tags are placed either way).
+    /// </summary>
+    private static string? RecordRun(Document doc, CortexSession session, View view, IndependentTag exampleTag, DoorTagPlan plan, IEnumerable<long> created)
+    {
+        try
+        {
+            var run = new VerifiedRun
+            {
+                Id = "door-tags-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"),
+                Task = "door-tags",
+                Summary = $"Door tags like the example in '{view.Name}': {plan.Summary()}",
+                At = DateTime.Now,
+                View = view.UniqueId,
+                ViewName = view.Name,
+                Rerun = $"tag_elements exampleTag {exampleTag.UniqueId} in view {view.UniqueId}"
+            };
+            foreach (var item in plan.Items.Where(i => !string.IsNullOrEmpty(i.UniqueId)))
+                if (Fingerprint.Of(doc, item.UniqueId) is { } fp) run.Inputs[item.UniqueId] = fp;
+            var tags = created.Concat(plan.Of(DoorTagStatus.Retained).SelectMany(i => i.ExistingTags)).Distinct();
+            foreach (var id in tags)
+                if (doc.GetElement(ToolHelpers.ToElementId(id)) is { } tag) run.Outputs[tag.UniqueId] = Fingerprint.Of(tag);
+            var identity = ModelIdentity.Resolve(doc, session);
+            RevitFlux.Core.Memory.ProjectMemory.Shared.RecordRun(identity.Key, doc.Title, run);
+            return null;
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return "Not remembered for later sessions: " + ex.Message;
+        }
     }
 
     private static TagExample? ReadExample(Document doc, IndependentTag tag, out string? error)

@@ -102,8 +102,8 @@ public sealed class StandardStore
 
     public string Folder { get; }
 
-    public static StandardStore Default() => new StandardStore(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".revitflux", "standards"));
+    /// <summary>~/.revitflux/standards, or under REVITFLUX_HOME.</summary>
+    public static StandardStore Default() => new StandardStore(Path.Combine(Security.CortexSettings.HomeFolder, "standards"));
 
     private string PathOf(string name)
     {
@@ -157,7 +157,7 @@ public sealed class StandardStore
         if (problems.Count > 0) throw new ArgumentException(string.Join(" ", problems));
         Directory.CreateDirectory(Folder);
         var path = PathOf(standard.Name);
-        File.WriteAllText(path, standard.ToJson());
+        Storage.AtomicFile.WriteText(path, standard.ToJson());
         return path;
     }
 

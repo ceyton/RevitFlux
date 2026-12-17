@@ -565,8 +565,11 @@ public class CortexRouter
     /// <summary>The active document closed: nothing may be bound to it any more.</summary>
     public void OnDocumentClosed(object document)
     {
-        var wasActive = _session.DocumentToken != null && DocumentTokens.TokenOf(document) == _session.DocumentToken;
+        var token = DocumentTokens.TokenOf(document);
+        var wasActive = _session.DocumentToken != null && token == _session.DocumentToken;
         DocumentTokens.Closed(document);
+        // An unsaved model's memory lives as long as the model is open.
+        Core.Memory.ProjectMemory.Shared.DropSession(Core.Memory.ProjectIdentityRegistry.SessionKey(token));
         if (!wasActive) return;
         _session.DocumentToken = null;
         _session.ActiveViewId = null;
