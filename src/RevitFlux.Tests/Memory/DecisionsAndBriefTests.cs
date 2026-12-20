@@ -256,7 +256,7 @@ public class DecisionsAndBriefTests : IDisposable
 
     // ---- Brief
 
-    private static BriefInputs Big()
+    internal static BriefInputs Big()
     {
         var data = new ProjectMemoryData { Schema = 2 };
         for (var i = 1; i <= 300; i++) data.Decisions.Add(Rule(i, "value " + i, new DecisionScope { Levels = new() { "L" + i } }));
@@ -284,23 +284,6 @@ public class DecisionsAndBriefTests : IDisposable
         var run = brief["sinceLastRun"]![0]!;
         Assert.Equal("out of date", run["state"]!.ToString());
         Assert.NotEmpty((JArray)run["inputsChanged"]!["ids"]!);
-    }
-
-    [Fact]
-    public void Brief_WarmBuild_IsFast()
-    {
-        var b = Big();
-        ProjectBrief.Build(b);
-        var times = new List<double>();
-        for (var i = 0; i < 40; i++)
-        {
-            var sw = Stopwatch.StartNew();
-            ProjectBrief.Build(b);
-            times.Add(sw.Elapsed.TotalMilliseconds);
-        }
-        times.Sort();
-        var p95 = times[(int)(times.Count * 0.95) - 1];
-        Assert.True(p95 < 250, $"p95 {p95:0.0} ms");
     }
 
     /// <summary>
@@ -354,5 +337,27 @@ public class DecisionsAndBriefTests : IDisposable
         var empty = later.Load(other.Key);
         Assert.Empty(empty.Decisions);
         Assert.Empty(empty.Runs);
+    }
+}
+
+/// <summary>Timed with no other test running: on a shared CI machine the others were what it measured.</summary>
+[Collection(RevitFlux.Tests.Benchmarks.RunsAlone.Name)]
+public class BriefSpeedTests
+{
+    [Fact]
+    public void Brief_WarmBuild_IsFast()
+    {
+        var b = DecisionsAndBriefTests.Big();
+        ProjectBrief.Build(b);
+        var times = new List<double>();
+        for (var i = 0; i < 40; i++)
+        {
+            var sw = Stopwatch.StartNew();
+            ProjectBrief.Build(b);
+            times.Add(sw.Elapsed.TotalMilliseconds);
+        }
+        times.Sort();
+        var p95 = times[(int)(times.Count * 0.95) - 1];
+        Assert.True(p95 < 250, $"p95 {p95:0.0} ms");
     }
 }
