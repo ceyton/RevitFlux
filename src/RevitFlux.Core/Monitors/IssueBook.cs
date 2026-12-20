@@ -227,6 +227,10 @@ public sealed class IssueStore
 
     public IssueBook Load(string model) => AtomicFile.Read<IssueBook>(PathOf(model)) ?? new IssueBook { Model = model };
 
+    /// <summary>The model was saved for the first time: its issues are kept under the new key.</summary>
+    public bool MoveModel(string from, string to) =>
+        AtomicFile.Rekey<IssueBook>(PathOf(from), PathOf(to), b => b.Model = to);
+
     public IssueBook Update(string model, Action<IssueBook> change) =>
         AtomicFile.Update<IssueBook>(PathOf(model), b =>
         {

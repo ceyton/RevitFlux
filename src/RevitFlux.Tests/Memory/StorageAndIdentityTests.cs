@@ -159,6 +159,36 @@ public class StorageAndIdentityTests : IDisposable
     }
 
     [Fact]
+    public void FirstSave_FinsPackagesAndIssues_FollowTheModel_AndNothingIsOverwritten()
+    {
+        string In(string n) => Path.Combine(_dir, n);
+        var fins = new RevitFlux.Core.Facades.FacadeStore(In("facades"));
+        var packages = new RevitFlux.Core.Packages.PackageStore(In("packages"));
+        var issues = new RevitFlux.Core.Monitors.IssueStore(In("monitors"));
+        fins.Update("~doc-7", "wall-1", s => s.Version = 3);
+        fins.Update("~doc-7", "wall-2", s => s.Version = 4);
+        fins.Update("~doc-8", "wall-1", s => s.Version = 9);
+        packages.UpdateLedger("~doc-7", l => l.Protected["room"] = "issued");
+        issues.Update("~doc-7", _ => { });
+
+        FirstSave.Follow("doc-7", "~doc-7", _dir); // still unsaved: nothing moves
+        Assert.Equal(3, fins.Load("~doc-7", "wall-1").Version);
+
+        FirstSave.Follow("doc-7", "tower-1", _dir);
+        Assert.Equal(3, fins.Load("tower-1", "wall-1").Version);
+        Assert.Equal("tower-1", fins.Load("tower-1", "wall-2").Model);
+        Assert.Equal(0, fins.Load("~doc-7", "wall-1").Version);
+        Assert.Equal(9, fins.Load("~doc-8", "wall-1").Version);
+        Assert.Equal("issued", packages.Ledger("tower-1").Protected["room"]);
+        Assert.Single(Directory.GetFiles(In("monitors"), "book-*.json"));
+
+        // A record already kept for the saved model wins.
+        fins.Update("tower-2", "wall-1", s => s.Version = 1);
+        FirstSave.Follow("doc-8", "tower-2", _dir);
+        Assert.Equal(1, fins.Load("tower-2", "wall-1").Version);
+    }
+
+    [Fact]
     public void Adopt_BringsNotesAndRules_ButNotTheirApproval()
     {
         var memory = new ProjectMemory(_dir);

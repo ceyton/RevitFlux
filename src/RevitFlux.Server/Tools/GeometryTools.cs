@@ -78,17 +78,20 @@ public static class GeometryTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "create_family"), Description("Build and load a simple new family from vertical extrusions. Saved in ~/.revitflux/families. solids: [{loops:[path]|circle:[x,y,radius], z, height, void?, material?}] in mm; paths as in get_geometry.")]
+    [McpServerTool(Name = "create_family"), Description("Build and load a simple new family from vertical extrusions. Saved in ~/.revitflux/families. solids: [{loops:[path]|circle:[x,y,radius], z, height, void?, material?}] in mm; paths as in get_geometry. box: {width, depth, height, material?}: a box with Width, Depth and Height instance parameters (centred in x, depth along +y), e.g. a fin.")]
     public static async Task<string> CreateFamily(
         RevitConnectionManager revit,
         [Description("New family name")] string name,
-        [Description("JSON array of solids")] string solids,
+        [Description("JSON array of solids")] string? solids = null,
+        [Description("JSON object: one adjustable box")] string? box = null,
         [Description("Default OST_GenericModel")] string? category = null,
         [Description("Type name")] string? typeName = null,
         [Description("JSON object of existing family parameters (lengths in mm)")] string? parameters = null,
         CancellationToken ct = default)
     {
-        var p = new JObject { ["name"] = name, ["solids"] = JArray.Parse(solids) };
+        var p = new JObject { ["name"] = name };
+        if (solids != null) p["solids"] = JArray.Parse(solids);
+        if (box != null) p["box"] = JObject.Parse(box);
         if (category != null) p["category"] = category;
         if (typeName != null) p["typeName"] = typeName;
         if (parameters != null) p["parameters"] = JObject.Parse(parameters);

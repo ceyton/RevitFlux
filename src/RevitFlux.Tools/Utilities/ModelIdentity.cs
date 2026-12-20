@@ -44,6 +44,7 @@ public static class ModelIdentity
         var resolution = memory.Identities.Resolve(FactsOf(doc, session), memory.Exists);
         if (resolution.Status == IdentityStatus.FirstSave && resolution.FromSessionKey != null)
             memory.MoveSession(resolution.FromSessionKey, resolution.Key, doc.Title);
+        if (session.DocumentToken != null) FirstSave.Follow(session.DocumentToken, resolution.Key);
         return resolution;
     }
 }

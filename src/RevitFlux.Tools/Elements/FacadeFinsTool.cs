@@ -238,14 +238,15 @@ public class FacadeFinsTool : ICortexTool
             tx.Start();
             if (symbol != null && !symbol.IsActive) symbol.Activate();
             var placed = new Dictionary<string, FamilyInstance>();
+            var made = new List<(FamilyInstance Inst, Fin Fin)>();
             foreach (var step in plan.Steps)
             {
                 switch (step.Action)
                 {
                     case FinAction.Create:
                         var inst = doc.Create.NewFamilyInstance(Point(facade, step.Planned!, settings), symbol!, level, StructuralType.NonStructural);
-                        Shape(doc, inst, facade, step.Planned!, settings, level, paramNames, notSet);
                         placed[step.Key] = inst;
+                        made.Add((inst, step.Planned!));
                         break;
                     case FinAction.Update:
                         var existing = (FamilyInstance)doc.GetElement(step.Record!.ElementUid);
@@ -258,7 +259,19 @@ public class FacadeFinsTool : ICortexTool
                         break;
                 }
             }
+            // A new instance says it is at the origin until Revit regenerates: moving it before that
+            // puts it at twice its distance.
             doc.Regenerate();
+            foreach (var m in made) Shape(doc, m.Inst, facade, m.Fin, settings, level, paramNames, notSet);
+            doc.Regenerate();
+            var off = placed.Where(p => !IsAt(p.Value, Point(facade, plan.Steps.First(s => s.Key == p.Key).Planned!, settings))).Select(p => p.Key).ToList();
+            if (off.Count > 0)
+            {
+                tx.RollBack();
+                report?.NoteStep(TaskStage.Execute, StepState.Failed, $"{off.Count} fin(s) did not land where planned");
+                return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
+                    $"{off.Count} fin(s) did not land where planned ({string.Join(", ", off.Take(5))}): rolled back, nothing changed.");
+            }
             foreach (var p in placed) records[p.Key] = new FinRecord { Fin = plan.Steps.First(s => s.Key == p.Key).Planned!, ElementUid = p.Value.UniqueId, Fingerprint = Fingerprint.Of(p.Value) };
             if (tx.Commit() != TransactionStatus.Committed)
             {
@@ -289,6 +302,10 @@ public class FacadeFinsTool : ICortexTool
         var p = f.ToModel(fin.U, s.Standoff);
         return new XYZ(p.X / Mm, p.Y / Mm, (f.BaseZ + fin.V0) / Mm);
     }
+
+    /// <summary>Whether the fin stands at its planned point in plan, to 1 mm.</summary>
+    private static bool IsAt(FamilyInstance inst, XYZ target) =>
+        inst.Location is LocationPoint lp && new XYZ(lp.Point.X - target.X, lp.Point.Y - target.Y, 0).GetLength() * Mm < 1;
 
     /// <summary>Puts a fin where the plan says: point, turn (the family's +Y is its depth), height and sizes.</summary>
     private static void Shape(Document doc, FamilyInstance inst, FacadeInfo f, Fin fin, FinSettings s, Level level, JObject? names, SortedSet<string> notSet)

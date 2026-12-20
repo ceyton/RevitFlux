@@ -37,8 +37,11 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
                 return Invalid("name must be a valid file name");
             if (new FilteredElementCollector(doc).OfClass(typeof(Family)).Any(f => GeometryTools.Same(f.Name, name)))
                 return Invalid($"family '{name}' is already loaded; choose another name");
-            if (input["solids"] is not JArray solids || solids.Count == 0)
-                return Invalid("solids must be a non-empty array");
+            var solids = input["solids"] as JArray ?? new JArray();
+            var box = input["box"] as JObject;
+            if (solids.Count == 0 && box == null) return Invalid("solids (a non-empty array) or box is required");
+            var size = new[] { "width", "depth", "height" }.Select(k => box?[k]?.Value<double?>() ?? 0).ToArray();
+            if (box != null && size.Any(v => v < 1)) return Invalid("box needs width, depth and height, at least 1 mm each");
 
             var categoryName = input["category"]?.Value<string>() ?? "OST_GenericModel";
             var category = CategoryResolver.Resolve(categoryName);
@@ -78,6 +81,8 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
                 var fm = family.FamilyManager;
                 var typeName = input["typeName"]?.Value<string>() ?? name;
                 if (fm.CurrentType == null) fm.NewType(typeName); else fm.RenameCurrentType(typeName);
+                if (box != null) Box(family, size[0] / GeometryTools.Mm, size[1] / GeometryTools.Mm, size[2] / GeometryTools.Mm,
+                    box["material"]?.Value<string>() is string m ? FindMaterial(family, m) : null);
                 if (input["parameters"] is JObject values)
                 {
                     foreach (var v in values.Properties()) SetParameter(fm, v.Name, v.Value);
@@ -95,7 +100,7 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
             {
                 familyId = ToolHelpers.GetElementIdValue(loaded.Id),
                 typeId = ToolHelpers.GetElementIdValue(symbolId),
-                solidCount = shapes.Count,
+                solidCount = shapes.Count + (box == null ? 0 : 1),
                 path
             });
         }
@@ -112,6 +117,70 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
             try { family?.Close(false); }
             catch (Exception) { /* nothing useful to do */ }
         }
+    }
+
+    /// <summary>
+    /// A box with Width, Depth and Height instance parameters that drive it. It stands on the
+    /// level, centred on the origin in x, from y = 0 to y = depth.
+    /// </summary>
+    private static void Box(Document family, double width, double depth, double height, ElementId? material)
+    {
+        var make = family.FamilyCreate;
+        var fm = family.FamilyManager;
+        var view = new FilteredElementCollector(family).OfClass(typeof(ViewPlan)).Cast<ViewPlan>().FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan)
+            ?? throw new InvalidOperationException("the family template has no plan view");
+        var planes = new FilteredElementCollector(family).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().ToList();
+        // The template's two centre planes: one along y, one along x, both through the origin.
+        ReferencePlane Centre(XYZ normal) => planes.FirstOrDefault(p => p.Normal.CrossProduct(normal).GetLength() < 1e-6 && Math.Abs(p.BubbleEnd.DotProduct(normal)) < 1e-6)
+            ?? throw new InvalidOperationException("the family template has no centre reference planes");
+        var centre = Centre(XYZ.BasisX);
+        var front = Centre(XYZ.BasisY);
+        ReferencePlane Plane3(XYZ from, XYZ to, string name) { var p = make.NewReferencePlane(from, to, XYZ.BasisZ, view); p.Name = name; return p; }
+        var reach = Math.Max(width, depth) + 1;
+        var left = Plane3(new XYZ(-width / 2, -reach, 0), new XYZ(-width / 2, reach, 0), "Box Left");
+        var right = Plane3(new XYZ(width / 2, -reach, 0), new XYZ(width / 2, reach, 0), "Box Right");
+        var back = Plane3(new XYZ(-reach, depth, 0), new XYZ(reach, depth, 0), "Box Back");
+
+        var corners = new[] { new XYZ(-width / 2, 0, 0), new XYZ(width / 2, 0, 0), new XYZ(width / 2, depth, 0), new XYZ(-width / 2, depth, 0) };
+        var loop = new CurveArray();
+        for (var i = 0; i < 4; i++) loop.Append(Line.CreateBound(corners[i], corners[(i + 1) % 4]));
+        var profile = new CurveArrArray();
+        profile.Append(loop);
+        var solid = make.NewExtrusion(true, profile, SketchPlane.Create(family, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero)), height);
+        if (material != null) solid.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM)?.Set(material);
+        family.Regenerate();
+
+        // Lock each side to its plane, then let labelled dimensions move the planes.
+        var faces = solid.get_Geometry(new Options { ComputeReferences = true, View = view }).OfType<Solid>()
+            .SelectMany(s => s.Faces.Cast<Face>()).OfType<PlanarFace>().ToList();
+        void Lock(ReferencePlane plane, XYZ outward)
+        {
+            var face = faces.FirstOrDefault(f => f.FaceNormal.IsAlmostEqualTo(outward)) ?? throw new InvalidOperationException("a side of the box was not found");
+            make.NewAlignment(view, plane.GetReference(), face.Reference).IsLocked = true;
+        }
+        Lock(left, -XYZ.BasisX);
+        Lock(right, XYZ.BasisX);
+        Lock(front, -XYZ.BasisY);
+        Lock(back, XYZ.BasisY);
+
+        Dimension Between(Line at, params ReferencePlane[] between)
+        {
+            var refs = new ReferenceArray();
+            foreach (var p in between) refs.Append(p.GetReference());
+            return make.NewLinearDimension(view, at, refs);
+        }
+        FamilyParameter Length(string name) => fm.AddParameter(name, GroupTypeId.Geometry, SpecTypeId.Length, true);
+        Line Across(double y) => Line.CreateBound(new XYZ(-width / 2, y, 0), new XYZ(width / 2, y, 0));
+        Between(Across(-0.5), left, centre, right).AreSegmentsEqual = true;
+        var w = Length("Width");
+        Between(Across(-0.8), left, right).FamilyLabel = w;
+        var d = Length("Depth");
+        Between(Line.CreateBound(new XYZ(width / 2 + 0.5, 0, 0), new XYZ(width / 2 + 0.5, depth, 0)), front, back).FamilyLabel = d;
+        var h = Length("Height");
+        fm.AssociateElementParameterToFamilyParameter(solid.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM), h);
+        fm.Set(w, width);
+        fm.Set(d, depth);
+        fm.Set(h, height);
     }
 
     private sealed class Shape

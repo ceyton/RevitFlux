@@ -68,6 +68,10 @@ public sealed class PackageStore
             return ledger;
         });
 
+    /// <summary>The model was saved for the first time: its packages are kept under the new key.</summary>
+    public bool MoveModel(string from, string to) =>
+        AtomicFile.Rekey<PackageLedger>(LedgerPath(from), LedgerPath(to), l => l.Model = to);
+
     private static string Hash(string text)
     {
         using var sha = SHA256.Create();

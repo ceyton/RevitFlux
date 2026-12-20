@@ -729,7 +729,7 @@ Seen live: wrong category, zero length and missing location fail with the reason
 partial with one id; conflict shows 3000 / 3500 / 4000 mm and waits; applyProposed writes it on the same wall;
 a door's impact has no schedule template; a hidden wall is mentioned, not blamed.
 
-Found in that run and fixed after it (905 tests R24/R26, R23 compiles; NOT installed, NOT seen in Revit):
+Found in that run and fixed after it (eb16a82, installed for Revit 2026 and seen working):
 
 - Every unsaved "Project1" was one model to graphs, so a graph's output from an earlier blank project showed as
   missing. The key now holds the open document's token (Core/Graphs/ModelKey). On the first save what graphs
@@ -737,8 +737,38 @@ Found in that run and fixed after it (905 tests R24/R26, R23 compiles; NOT insta
   Records of unsaved models older than 30 days are dropped.
 - model_index impact listed categories as affected (7 of 15 for one door). They stay steps on a path only.
 
+Seen live: in a new "Project1" the graph creates its wall (missing 0), again = unchanged; a door's impact lists
+8 elements, no category. After the first save (asked in Revit) apply = unchanged, a new height updates the same
+wall, still one wall; a graph holding the wall's id follows to the saved path.
+
+## Facade fin host results 2026-12-20 (eb16a82, Revit 2026, blank unsaved Project2)
+
+Fixture: 24 m wall facing south, grids A-D (all in the host model), door, two windows, a FIXED box family
+(no Depth/Width/Height parameters). Not covered by it: the linked grid, fin sizes, a depth override.
+
+- 30 partly: faces S, 4 grids, door and windows, fin type found. No linked grid.
+- 31 FAILED on placement: 19 fins were reported written but stood at twice their distance from the project
+  origin (planned 8000, built 16000). Passed: three layouts compared (even 20, bays 19, module 19), the sketch
+  is valid XML with 4 grids per option (not compared by eye), planned fins keep 300 mm from the door, apply
+  again = 0 written.
+- 32 passed for the logic: a moved and a deleted fin are kept as left; with start|B locked and grid C moved
+  600 mm only B|C and C|end change, 11 fins updated under the same ids, to the right places. An angle override
+  (15 degrees) is drawn.
+
+Fixed after that run. 906 tests R24/R26, R23 plugin and tools compile. NOT installed, NOT seen in Revit:
+
+- New fins are moved only after Revit has regenerated them; then every placed or moved fin is checked against its
+  planned point (1 mm, in plan), and the whole apply rolls back if one is off. The cause (a new instance reports
+  the origin until regeneration) is inferred from the doubled distances, not yet confirmed live. No unit test
+  can reach this: it needs Revit.
+- create_family box: {width, depth, height, material?} makes a box with driven Width, Depth and Height instance
+  parameters. It has never run in Revit.
+- First save: fin studies, package ledgers and monitor issues follow the model to its new key (Core/Memory/FirstSave);
+  before, the next apply would have built the fins again. Unit tested only.
+
 ## Next concrete step
 
-Install this build. In a new blank project: apply "Retest 0.3 wall" (must create, not "missing"), impact on a
-door (no categories). First save: needs the owner's OK to save a blank project in a temp folder, then apply
-again (must be unchanged). Then the facade fin steps 30-32.
+Install for Revit 2026, then in a new blank project repeat steps 30-32 with a create_family box as the fin:
+each fin within 1 mm of its planned point, sizes set (notSet empty), a depth override, then a first save followed
+by apply = nothing to change. The linked grid needs a small saved structure model: ask the owner before saving or
+linking anything.

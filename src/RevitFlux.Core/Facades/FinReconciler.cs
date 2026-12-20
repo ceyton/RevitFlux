@@ -139,6 +139,15 @@ public sealed class FacadeStore
     public FacadeStudy Load(string model, string facade) =>
         AtomicFile.Read<FacadeStudy>(PathOf(model, facade)) ?? new FacadeStudy { Model = model, FacadeUid = facade };
 
+    /// <summary>The model was saved for the first time: what was built on its façades is kept under the new key.</summary>
+    public int MoveModel(string from, string to)
+    {
+        if (!Directory.Exists(Folder)) return 0;
+        return Directory.GetFiles(Folder, "study-*.json").Count(file =>
+            AtomicFile.Read<FacadeStudy>(file) is { } s && s.Model == from
+            && AtomicFile.Rekey<FacadeStudy>(file, PathOf(to, s.FacadeUid), x => x.Model = to));
+    }
+
     public FacadeStudy Update(string model, string facade, Action<FacadeStudy> change) =>
         AtomicFile.Update<FacadeStudy>(PathOf(model, facade), s =>
         {

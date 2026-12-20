@@ -62,6 +62,20 @@ public static class AtomicFile
         return result;
     }
 
+    /// <summary>Moves a file whose name is made from a key that changed (an unsaved model that was
+    /// saved). Never overwrites: returns false when there is nothing to move or the new one exists.</summary>
+    public static bool Rekey<T>(string from, string to, Action<T> change) where T : class
+    {
+        if (!File.Exists(from) || File.Exists(to)) return false;
+        var value = Read<T>(from);
+        if (value == null) return false;
+        change(value);
+        Write(to, value);
+        File.Delete(from);
+        if (File.Exists(from + ".bak")) File.Delete(from + ".bak");
+        return true;
+    }
+
     /// <summary>Text files (standards, graphs) written whole, with the same guarantees.</summary>
     public static void WriteText(string path, string text) => WithLock(path, () => WriteUnlocked(path, text));
 
