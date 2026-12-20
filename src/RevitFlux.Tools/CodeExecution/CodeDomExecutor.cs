@@ -84,7 +84,8 @@ public static class CodeDomExecutor
         }
 
         var scopes = new ScriptScopes();
-        return ScriptSource.Execute(ScriptSource.Bind(assembly, globals, scopes), globals, transactionMode, scopes);
+        return ScriptSource.Execute(ScriptSource.Bind(assembly, globals, scopes), globals, transactionMode, scopes,
+            code, members);
     }
 
     /// <summary>Loaded script assemblies stay locked until Revit closes; delete the rest.</summary>

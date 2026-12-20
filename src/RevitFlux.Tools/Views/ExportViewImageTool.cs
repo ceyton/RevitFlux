@@ -5,6 +5,7 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitFlux.Core.Results;
+using RevitFlux.Core.Security;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
 using RevitFlux.Tools.Utilities;
@@ -45,7 +46,7 @@ public class ExportViewImageTool : ICortexTool, ICommandTimeoutTool
         var requested = input["folder"]?.Value<string>();
         if (string.IsNullOrWhiteSpace(requested))
             // Revit's own temp folder is per session and removed when Revit closes.
-            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp", "RevitFlux", "images");
+            folder = WorkFolders.Images;
         else if (!PathSafety.TryResolveSafe(requested, out folder, out var pathError))
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, pathError,
                 suggestion: "Use a folder under Documents, Desktop, Downloads, the user profile or temp, or leave folder out.");

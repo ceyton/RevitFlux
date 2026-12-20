@@ -82,7 +82,8 @@ public static class RoslynExecutor
         }
 
         var scopes = new ScriptScopes();
-        return ScriptSource.Execute(ScriptSource.Bind(assembly, globals, scopes), globals, transactionMode, scopes);
+        return ScriptSource.Execute(ScriptSource.Bind(assembly, globals, scopes), globals, transactionMode, scopes,
+            code, members);
     }
 
     /// <summary>
