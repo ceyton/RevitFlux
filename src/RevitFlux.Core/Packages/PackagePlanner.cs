@@ -336,6 +336,9 @@ public static class PackagePlanner
         var fits = Place(rules, views, split);
         item.Views.Clear();
         item.Views.AddRange(views);
+        if (forcedScale.HasValue)
+            foreach (var t in views.Where(v => v.Template != null && v.Scale != rules.Roles.First(r => r.Role == v.Role).Scale).GroupBy(v => v.Template))
+                item.Notes.Add($"{t.Count()} view(s) at 1:{t.First().Scale}: if template '{t.Key}' sets the scale, they take its settings but are not linked to it");
         if (fits) return true;
 
         item.Reasons.Add(split ? "does not fit even on two sheets" : $"does not fit on one sheet at {string.Join("/", rules.Roles.Select(r => "1:" + (forcedScale ?? r.Scale)).Distinct())}");
@@ -374,6 +377,7 @@ public static class PackagePlanner
                 if (!comparison.Walls.TryGetValue(exampleWall, out var wallIndex) || wallIndex < 0) return null;
                 var wall = shape.Walls[wallIndex];
                 v.Wall = wallIndex; v.WallStart = wall.Start; v.WallEnd = wall.End; v.ViewDirection = wall.ViewDirection;
+                v.Name = SheetRuleLearner.FillSide(v.Name, wall.ViewDirection);
                 v.Interior = shape.Interior!.Value; v.Height = room.Height;
                 width = wall.Length + 2 * role.CropMargin;
                 height = room.Height + 2 * role.CropMargin;

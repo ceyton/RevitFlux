@@ -145,6 +145,35 @@ public class RoomShapeTests
     }
 }
 
+public class SideNameTests
+{
+    [Fact]
+    public void TurnedRoom_ViewsAreNamedAfterTheWallsTheyShow()
+    {
+        var rules = BathroomFixture.Rules();
+        foreach (var role in rules.Roles.Where(r => r.Role.StartsWith("elevation")))
+            Assert.EndsWith("Elevation {S}", role.NamePattern);
+        rules.Approved["same"] = "ref";
+        var plan = PackagePlanner.Plan(rules, new[] { BathroomFixture.Room("r02", "B.03", 90, false, 10000, 0) }, BathroomFixture.Context());
+        var views = plan.Items.Single().Views.Where(v => v.Wall >= 0).ToList();
+        Assert.Equal(4, views.Select(v => v.Name).Distinct().Count());
+        foreach (var v in views)
+            Assert.Equal($"B.03 Bathroom - Elevation {SheetRuleLearner.SideOf(v.ViewDirection)[0]}", v.Name);
+        // The example's south elevation shows the door wall, which is the east wall of this room.
+        var door = rules.Roles.Single(r => r.Side == "S").Role;
+        Assert.Equal("B.03 Bathroom - Elevation E", views.Single(v => v.Role == door).Name);
+    }
+
+    [Theory]
+    [InlineData("{Number} - North", 0, 1, "{Number} - {Side}")]
+    [InlineData("{Number} NORTH wall", 0, 1, "{Number} {Side} wall")]
+    [InlineData("{Number} - Elevation N", 0, 1, "{Number} - Elevation {S}")]
+    [InlineData("{Number} - South", 0, 1, "{Number} - South")]
+    [InlineData("{Number} {Name} Wall 1", -1, 0, "{Number} {Name} Wall 1")]
+    public void SidePattern_OnlyReplacesTheSideTheViewLooksAt(string name, double x, double y, string expected) =>
+        Assert.Equal(expected, SheetRuleLearner.SidePattern(name, new P2(x, y)));
+}
+
 public class RoomMatchTests
 {
     private static RoomComparison Compare(RoomInfo candidate)
@@ -355,6 +384,10 @@ public class PackagePlannerTests
         var chosen = PackagePlanner.Plan(rules, new[] { twin }, BathroomFixture.Context(), new Dictionary<string, string> { ["t"] = item.Options[0] }).Items.Single();
         Assert.Equal(PackageStatus.Package, chosen.Status);
         Assert.All(chosen.Views, v => Assert.True(v.Box.Inside(rules.Safe)));
+        // A template that sets the scale would undo the choice: the plan says what happens to the link.
+        Assert.StartsWith("scale:", item.Options[0]);
+        Assert.Contains(chosen.Notes, n => n.Contains("not linked"));
+        Assert.DoesNotContain(item.Notes, n => n.Contains("not linked"));
         if (item.Options.Contains("split"))
         {
             var split = PackagePlanner.Plan(rules, new[] { twin }, BathroomFixture.Context(), new Dictionary<string, string> { ["t"] = "split" }).Items.Single();

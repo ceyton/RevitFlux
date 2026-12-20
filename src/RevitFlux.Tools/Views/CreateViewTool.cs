@@ -202,10 +202,11 @@ public class CreateViewTool : ICortexTool
         XYZ right, up, viewDir;
         switch (direction.ToLowerInvariant())
         {
-            case "south": right = -XYZ.BasisX; up = XYZ.BasisZ; viewDir = XYZ.BasisY; break;
-            case "east": right = XYZ.BasisY; up = XYZ.BasisZ; viewDir = -XYZ.BasisX; break;
-            case "west": right = -XYZ.BasisY; up = XYZ.BasisZ; viewDir = XYZ.BasisX; break;
-            default: right = XYZ.BasisX; up = XYZ.BasisZ; viewDir = -XYZ.BasisY; break; // north
+            // CreateSection looks along the box's BasisZ, from Min.Z to Max.Z.
+            case "south": right = XYZ.BasisX; up = XYZ.BasisZ; viewDir = -XYZ.BasisY; break;
+            case "east": right = XYZ.BasisY; up = XYZ.BasisZ; viewDir = XYZ.BasisX; break;
+            case "west": right = -XYZ.BasisY; up = XYZ.BasisZ; viewDir = -XYZ.BasisX; break;
+            default: right = -XYZ.BasisX; up = XYZ.BasisZ; viewDir = XYZ.BasisY; break; // north
         }
 
         var transform = Transform.Identity;

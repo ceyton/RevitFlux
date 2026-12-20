@@ -689,7 +689,30 @@ Retest 2026-12-20 after the fixes (fixed build installed, new blank Project1, ch
 39. deploy.ps1 for real (owner's yes): install 0.3.0 -> the About page and MCP server info
    say 0.3.0; `-Rollback` brings the old build back; install again.
 
+## Package host results 2026-12-20 (Revit 2026)
+
+First run (24c357d): 25 and 26 passed, 27 failed safely (both rooms rolled back). Fixed, installed and run
+again in a new blank project:
+
+- Fixed and seen working: layout and checks use each view's crop on the sheet, not Revit's viewport box
+  with level heads and marks (SheetBoxes); elevations look at their wall; create_view section direction
+  (north looks north); views of a turned room are named after the wall they show ({Side}/{S}); apply
+  dryRun lists only the rooms asked for.
+- 25-28 passed: learned gap 20 mm as laid out; both approvals asked in Revit, the wrong variant refused
+  without asking; 2 sheets of 5 views, checked on the exported images (door and WC on the right walls,
+  mirrored room mirrored); planned again = Unchanged; a moved door -> plan, that elevation and the
+  sheet; an issued revision -> Protected.
+- 29 passed on the second build: missing template -> Blocked; 6 m room -> NeedsChoice with scale:50 (no
+  split: the elevations alone are too tall); a wrong digest refused. The first try at scale:50 failed
+  safely because the template sets the scale. Now such a view takes the template's settings without the
+  link and the plan says so: all 5 views at 1:50, the shared templates unchanged (1:20, 1:25).
+- New and seen working: a note for each view title that lands on another view or off the sheet.
+- Not checked: one undo per room (needs Ctrl+Z in Revit), the Cancel button of an approval.
+- Open: one crop margin per elevation, measured from its height, also widens it sideways (380 mm used,
+  270 mm on the reference's sides); titles are placed by Revit, not as on the reference.
+
 ## Next concrete step
 
-Drawing package steps 25-29 in a seeded blank project; then the smaller host findings
-(conflict units, create_point_based_element description, impact noise, nulls in replies).
+One Ctrl+Z after an apply (must remove one room's package only); then the smaller host findings
+(conflict units, create_point_based_element description, impact noise, nulls in replies), then the
+facade fin steps 30-32.

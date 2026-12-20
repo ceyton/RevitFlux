@@ -16,7 +16,7 @@ public sealed class SheetViewport
     /// <summary>FloorPlan, CeilingPlan, Section, Elevation, Detail, Legend, Schedule, ThreeD, DraftingView.</summary>
     public string ViewType { get; set; } = "";
     public int Scale { get; set; }
-    /// <summary>The viewport's box on the sheet (paper mm), label excluded.</summary>
+    /// <summary>The view's crop on the sheet (paper mm), without its label and marks.</summary>
     public Rect2 Box { get; set; }
     public string? Template { get; set; }
     /// <summary>The view's own type (ViewFamilyType name): new views of this role use it.</summary>
@@ -72,7 +72,7 @@ public sealed class ViewRole
     [JsonProperty("scale")] public int Scale { get; set; }
     [JsonProperty("template", NullValueHandling = NullValueHandling.Ignore)] public string? Template { get; set; }
     [JsonProperty("family", NullValueHandling = NullValueHandling.Ignore)] public string? Family { get; set; }
-    /// <summary>The view's name with {Number} and {Name} for the room's.</summary>
+    /// <summary>The view's name with {Number} and {Name} for the room's, {Side} (North) or {S} (N) for the wall's.</summary>
     [JsonProperty("name")] public string NamePattern { get; set; } = "";
     [JsonProperty("row")] public int Row { get; set; }
     [JsonProperty("column")] public int Column { get; set; }
@@ -189,6 +189,7 @@ public static class SheetRuleLearner
             role.Template = vp.Template;
             role.Family = vp.Family;
             role.NamePattern = Pattern(vp.ViewName, room);
+            if (role.Side != null && vp.ViewDirection is P2 looks) role.NamePattern = SidePattern(role.NamePattern, looks);
             role.Width = vp.Box.MaxX - vp.Box.MinX;
             role.Height = vp.Box.MaxY - vp.Box.MinY;
             if (vp.CropMargin is double m) role.CropMargin = m;
@@ -299,6 +300,23 @@ public static class SheetRuleLearner
             result = Regex.Replace(result, Regex.Escape(room.Name), "{Name}", RegexOptions.IgnoreCase);
         return result;
     }
+
+    /// <summary>The compass side a view looks at (model plan, north is up).</summary>
+    public static string SideOf(P2 looks) =>
+        Math.Abs(looks.Y) >= Math.Abs(looks.X) ? (looks.Y >= 0 ? "North" : "South") : (looks.X >= 0 ? "East" : "West");
+
+    /// <summary>The side a view's name says, when it is the side the view looks at, becomes a
+    /// placeholder: a turned room's views are then named after the walls they show.</summary>
+    public static string SidePattern(string pattern, P2 looks)
+    {
+        var side = SideOf(looks);
+        var word = new Regex($@"\b{side}\b", RegexOptions.IgnoreCase);
+        if (word.IsMatch(pattern)) return word.Replace(pattern, "{Side}");
+        return Regex.Replace(pattern, $@"\b{side[0]}\b", "{S}");
+    }
+
+    public static string FillSide(string pattern, P2 looks) =>
+        pattern.Replace("{Side}", SideOf(looks)).Replace("{S}", SideOf(looks).Substring(0, 1));
 
     public static string Fill(string pattern, RoomInfo room) => pattern.Replace("{Number}", room.Number).Replace("{Name}", room.Name);
 

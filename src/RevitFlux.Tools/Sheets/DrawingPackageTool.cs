@@ -273,6 +273,12 @@ public class DrawingPackageTool : ICortexTool
         var ready = snap.Plan.Items.Where(i => i.Status == PackageStatus.Package).ToList();
         if (input["dryRun"]?.Value<bool?>() ?? true)
         {
+            if (input["rooms"] is JArray asked)
+            {
+                var shown = new HashSet<string>(asked.Select(t => FindRoom(doc, t)?.UniqueId ?? ""));
+                snap.Plan.Items.RemoveAll(i => !shown.Contains(i.Room.UniqueId));
+                ready = snap.Plan.Items.Where(i => i.Status == PackageStatus.Package).ToList();
+            }
             var preview = snap.Plan.Summary(detail: true);
             if (ready.Count > 0) preview["planDigest"] = snap.Digest;
             preview["dryRun"] = true;
@@ -495,11 +501,10 @@ public class DrawingPackageTool : ICortexTool
         foreach (var vpId in sheet.GetAllViewports())
         {
             if (doc.GetElement(vpId) is not Viewport vp || doc.GetElement(vp.ViewId) is not View view) continue;
-            var box = vp.GetBoxOutline();
             var item = new SheetViewport
             {
                 ViewId = ToolHelpers.GetElementIdValue(view.Id), ViewName = view.Name, ViewType = view.ViewType.ToString(),
-                Scale = view.Scale, Box = new Rect2(box.MinimumPoint.X * Mm, box.MinimumPoint.Y * Mm, box.MaximumPoint.X * Mm, box.MaximumPoint.Y * Mm),
+                Scale = view.Scale, Box = SheetBoxes.Crop(vp, view),
                 Template = view.ViewTemplateId != ElementId.InvalidElementId ? doc.GetElement(view.ViewTemplateId)?.Name : null,
                 Family = (doc.GetElement(view.GetTypeId()) as ViewFamilyType)?.Name
             };

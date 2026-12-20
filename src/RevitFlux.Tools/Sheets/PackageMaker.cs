@@ -75,8 +75,8 @@ internal sealed class PackageMaker
                     ports[pair.Key] = Viewport.Create(_doc, sheets[pair.Key.Sheet].Id, pair.Value.Id, center);
                 }
                 _doc.Regenerate();
-                // The real box differs from the planned one (annotation crop, labels): line it up
-                // on the edge the reference aligns, then measure again.
+                // Line each view's crop up on the edge the reference aligns, then measure again.
+                // The crop is what the plan sized; level heads and section marks reach beyond it.
                 foreach (var pair in ports)
                 {
                     var planned = pair.Key.Box;
@@ -93,15 +93,23 @@ internal sealed class PackageMaker
                 }
                 _doc.Regenerate();
                 var problems = new List<string>();
+                var marks = new List<string>();
                 foreach (var pair in ports)
                 {
                     var real = Box(pair.Value);
                     if (!real.Inside(Grow(_rules.Safe, 0.5))) problems.Add($"{pair.Key.Name} leaves the safe area ({real})");
                     if (_rules.NoGo.Any(z => z.Overlaps(real))) problems.Add($"{pair.Key.Name} reaches a no-go zone");
+                    var full = SheetBoxes.Outline(pair.Value);
+                    if (!full.Inside(_rules.Paper) || _rules.NoGo.Any(z => z.Overlaps(full)))
+                        marks.Add($"{pair.Key.Name}: its marks or level heads reach off the sheet or into a no-go zone; check the sheet");
+                    if (SheetBoxes.Label(pair.Value) is Rect2 label
+                        && (!label.Inside(_rules.Paper) || ports.Any(o => o.Key != pair.Key && o.Key.Sheet == pair.Key.Sheet && Box(o.Value).Overlaps(label))))
+                        marks.Add($"{pair.Key.Name}: its title reaches off the sheet or over another view; move the title");
                     foreach (var other in ports.Where(o => o.Key != pair.Key && o.Key.Sheet == pair.Key.Sheet && string.CompareOrdinal(o.Key.Role, pair.Key.Role) > 0))
                         if (Box(other.Value).Overlaps(real)) problems.Add($"{pair.Key.Name} overlaps {other.Key.Name}");
                 }
                 if (problems.Count > 0) throw new InvalidOperationException("measured after regeneration: " + string.Join("; ", problems));
+                item.Notes.AddRange(marks);
                 if (tx.Commit() != TransactionStatus.Committed)
                     throw new InvalidOperationException("Revit refused the sheet: " + TransactionFailureHandling.Describe(failures));
             }
@@ -159,16 +167,16 @@ internal sealed class PackageMaker
             if (toWall <= 0) throw new InvalidOperationException($"{planned.Name}: the wall is not in front of the point inside the room");
             var origin = mid - look * toWall;
             var up = XYZ.BasisZ;
-            var basisZ = -look;
+            // CreateSection looks along the box's BasisZ, from Min.Z to Max.Z.
             var t = Transform.Identity;
-            t.Origin = origin; t.BasisX = up.CrossProduct(basisZ); t.BasisY = up; t.BasisZ = basisZ;
+            t.Origin = origin; t.BasisX = up.CrossProduct(look); t.BasisY = up; t.BasisZ = look;
             var half = (end - start).Length / 2 / Mm + planned.CropMargin / Mm;
             var margin = planned.CropMargin / Mm;
             var box = new BoundingBoxXYZ
             {
                 Transform = t,
-                Min = new XYZ(-half, -margin, -(toWall + 300 / Mm)),
-                Max = new XYZ(half, planned.Height / Mm + margin, 0)
+                Min = new XYZ(-half, -margin, 0),
+                Max = new XYZ(half, planned.Height / Mm + margin, toWall + 300 / Mm)
             };
             view = ViewSection.CreateSection(_doc, FamilyType(ViewFamily.Section, planned.ViewType == "Section" ? planned.Family : null), box);
             if (planned.ViewType != "Section") item.Notes.Add($"{planned.Name}: drawn as a section (the reference used a {planned.ViewType.ToLowerInvariant()})");
@@ -179,6 +187,19 @@ internal sealed class PackageMaker
             var template = new FilteredElementCollector(_doc).OfClass(typeof(View)).Cast<View>().FirstOrDefault(v => v.IsTemplate && v.Name == planned.Template)
                 ?? throw new InvalidOperationException($"view template '{planned.Template}' is gone");
             view.ViewTemplateId = template.Id;
+            if (template.Scale != planned.Scale)
+            {
+                _doc.Regenerate();
+                // The template sets the scale and would undo the architect's choice: take its
+                // settings once, without the link. The shared template is never changed.
+                if (view.Scale != planned.Scale)
+                {
+                    view.ViewTemplateId = ElementId.InvalidElementId;
+                    view.ApplyViewTemplateParameters(template);
+                    view.Scale = planned.Scale;
+                    item.Notes.Add($"{planned.Name}: 1:{planned.Scale} as chosen, so it has the settings of '{planned.Template}' but is not linked to it");
+                }
+            }
         }
         view.Name = planned.Name;
         return view;
@@ -192,11 +213,7 @@ internal sealed class PackageMaker
         return type.Id;
     }
 
-    private static Rect2 Box(Viewport vp)
-    {
-        var o = vp.GetBoxOutline();
-        return new Rect2(o.MinimumPoint.X * Mm, o.MinimumPoint.Y * Mm, o.MaximumPoint.X * Mm, o.MaximumPoint.Y * Mm);
-    }
+    private Rect2 Box(Viewport vp) => SheetBoxes.Crop(vp, (View)_doc.GetElement(vp.ViewId));
 
     private static Rect2 Grow(Rect2 r, double d) => new Rect2(r.MinX - d, r.MinY - d, r.MaxX + d, r.MaxY + d);
 }
