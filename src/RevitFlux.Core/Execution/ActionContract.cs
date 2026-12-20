@@ -34,7 +34,8 @@ public static class ActionContract
     {
         "create_color_legend", "create_dimensions", "create_text_note", "create_spot_elevations",
         "tag_elements", "edit_tags", "tag_rooms", "tag_walls", "color_elements", "create_array", "create_filled_region",
-        "create_filled_regions", "create_detail_items", "override_graphics", "view_graphics", "view_crop"
+        "create_filled_regions", "create_detail_items", "override_graphics", "view_graphics", "view_crop",
+        "datum_extents"
     };
 
     private static readonly string[] ViewKeys = { "viewId", "view_id", "targetViewId", "view" };

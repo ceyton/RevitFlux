@@ -110,6 +110,36 @@ public static class CreationTools
         return result.ToLean();
     }
 
+    [McpServerTool(Name = "datum_extents"), Description("Length and heads of grids and levels in ONE view (2D extents; the grids themselves do not move). get | set | copy (to parallel views). Positions are view mm as in view_crop: up for upright lines, right for lying ones.")]
+    public static async Task<string> DatumExtents(
+        RevitConnectionManager revit,
+        [Description("get | set | copy. Default get")] string? action = null,
+        [Description("View id; default the active view")] long? viewId = null,
+        [Description("Grid and level ids; default all the view shows")] long[]? datumIds = null,
+        [Description("Without datumIds: grids | levels | both")] string? kind = null,
+        [Description("set: ends at [from, to]")] double[]? range = null,
+        [Description("set: ends this far outside the crop (negative = inside)")] double? margin = null,
+        [Description("set: JSON {side: left|right|top|bottom, length, gap?}, a short piece outside the crop only")] string? stub = null,
+        [Description("set: true = follow the 3D extents again")] bool? reset = null,
+        [Description("set: heads at left | right | top | bottom | both | none")] string? bubbles = null,
+        [Description("copy: target view ids")] long[]? toViewIds = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject();
+        if (action != null) p["action"] = action;
+        if (viewId != null) p["viewId"] = viewId;
+        if (datumIds != null) p["datumIds"] = new JArray(datumIds.Cast<object>().ToArray());
+        if (kind != null) p["kind"] = kind;
+        if (range != null) p["range"] = new JArray(range.Cast<object>().ToArray());
+        if (margin != null) p["margin"] = margin;
+        if (stub != null) p["stub"] = JObject.Parse(stub);
+        if (reset != null) p["reset"] = reset;
+        if (bubbles != null) p["bubbles"] = bubbles;
+        if (toViewIds != null) p["toViewIds"] = new JArray(toViewIds.Cast<object>().ToArray());
+        var result = await revit.ExecuteAsync("datum_extents", p, ct);
+        return result.ToLean();
+    }
+
     [McpServerTool(Name = "create_dimensions"), Description("Create linear dimensions; replies with their values and the ones the view does not show. Each: {viewId?, elementIds:[2+] with linkInstanceId? (ids in that link), face? near|far|both|center|exterior|interior, direction? right|up; or elements:[{id, linkInstanceId?, face?}]; or startPoint+endPoint or points:[[x,y,z],...], coords?; linePoint?, dimensionStyleId?}. mm, projected onto the view plane; coords \"view\": x,y = right/up from the view origin.")]
     public static async Task<string> CreateDimensions(
         RevitConnectionManager revit,

@@ -17,6 +17,7 @@ namespace RevitFlux.Tests.Server
         [InlineData(typeof(ViewTools), "manage_view_templates", new[] { "action", "templateId", "viewId", "targetViewType" })]
         [InlineData(typeof(ProjectTools), "tag_elements", new[] { "elementIds", "viewId", "tagTypeId", "offset", "leader", "linkInstanceId", "placements" })]
         [InlineData(typeof(ProjectTools), "edit_tags", new[] { "action", "viewId", "tagIds", "edits" })]
+        [InlineData(typeof(CreationTools), "datum_extents", new[] { "action", "viewId", "datumIds", "range", "margin", "stub", "reset", "bubbles", "toViewIds" })]
         [InlineData(typeof(ProjectTools), "create_spot_elevations", new[] { "spots", "viewId", "prefix", "suffix", "leader" })]
         [InlineData(typeof(ProjectTools), "edit_text_notes", new[] { "notes", "find", "replace", "viewId", "dryRun" })]
         [InlineData(typeof(ProjectTools), "filled_region_types", new[] { "action", "typeName", "foregroundPattern", "foregroundColor", "regionIds" })]
