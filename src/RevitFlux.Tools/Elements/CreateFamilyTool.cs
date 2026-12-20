@@ -30,6 +30,7 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
         if (error != null) return error;
 
         Document? family = null;
+        var step = "";
         try
         {
             var name = input["name"]?.Value<string>()?.Trim() ?? "";
@@ -82,7 +83,7 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
                 var typeName = input["typeName"]?.Value<string>() ?? name;
                 if (fm.CurrentType == null) fm.NewType(typeName); else fm.RenameCurrentType(typeName);
                 if (box != null) Box(family, size[0] / GeometryTools.Mm, size[1] / GeometryTools.Mm, size[2] / GeometryTools.Mm,
-                    box["material"]?.Value<string>() is string m ? FindMaterial(family, m) : null);
+                    box["material"]?.Value<string>() is string m ? FindMaterial(family, m) : null, at => step = at);
                 if (input["parameters"] is JObject values)
                 {
                     foreach (var v in values.Properties()) SetParameter(fm, v.Name, v.Value);
@@ -110,7 +111,7 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
         }
         catch (Exception ex)
         {
-            return CortexResult<object>.Fail(CortexErrorCode.Unknown, $"create_family failed: {ex.Message}");
+            return CortexResult<object>.Fail(CortexErrorCode.Unknown, $"create_family failed{(step.Length > 0 ? " while making the box (" + step + ")" : "")}: {ex.Message}");
         }
         finally
         {
@@ -123,8 +124,10 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
     /// A box with Width, Depth and Height instance parameters that drive it. It stands on the
     /// level, centred on the origin in x, from y = 0 to y = depth.
     /// </summary>
-    private static void Box(Document family, double width, double depth, double height, ElementId? material)
+    private static void Box(Document family, double width, double depth, double height, ElementId? material, Action<string> at)
     {
+        // Revit's own errors here say nothing ("external component"), so the step goes into the message.
+        at("reference planes");
         var make = family.FamilyCreate;
         var fm = family.FamilyManager;
         var view = new FilteredElementCollector(family).OfClass(typeof(ViewPlan)).Cast<ViewPlan>().FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan)
@@ -141,6 +144,7 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
         var right = Plane3(new XYZ(width / 2, -reach, 0), new XYZ(width / 2, reach, 0), "Box Right");
         var back = Plane3(new XYZ(-reach, depth, 0), new XYZ(reach, depth, 0), "Box Back");
 
+        at("extrusion");
         var corners = new[] { new XYZ(-width / 2, 0, 0), new XYZ(width / 2, 0, 0), new XYZ(width / 2, depth, 0), new XYZ(-width / 2, depth, 0) };
         var loop = new CurveArray();
         for (var i = 0; i < 4; i++) loop.Append(Line.CreateBound(corners[i], corners[(i + 1) % 4]));
@@ -150,8 +154,9 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
         if (material != null) solid.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM)?.Set(material);
         family.Regenerate();
 
+        at("locking the sides");
         // Lock each side to its plane, then let labelled dimensions move the planes.
-        var faces = solid.get_Geometry(new Options { ComputeReferences = true, View = view }).OfType<Solid>()
+        var faces = solid.get_Geometry(new Options { ComputeReferences = true }).OfType<Solid>()
             .SelectMany(s => s.Faces.Cast<Face>()).OfType<PlanarFace>().ToList();
         void Lock(ReferencePlane plane, XYZ outward)
         {
@@ -169,18 +174,27 @@ public class CreateFamilyTool : ICortexTool, ICommandTimeoutTool
             foreach (var p in between) refs.Append(p.GetReference());
             return make.NewLinearDimension(view, at, refs);
         }
-        FamilyParameter Length(string name) => fm.AddParameter(name, GroupTypeId.Geometry, SpecTypeId.Length, true);
+        // The value goes in before the parameter is attached: it drives from that moment, and a new
+        // one is 0, which would fold the box flat.
+        FamilyParameter Length(string name, double value)
+        {
+            at("parameter " + name);
+            var p = fm.AddParameter(name, GroupTypeId.Geometry, SpecTypeId.Length, true);
+            fm.Set(p, value);
+            return p;
+        }
         Line Across(double y) => Line.CreateBound(new XYZ(-width / 2, y, 0), new XYZ(width / 2, y, 0));
+        at("centring");
         Between(Across(-0.5), left, centre, right).AreSegmentsEqual = true;
-        var w = Length("Width");
+        var w = Length("Width", width);
         Between(Across(-0.8), left, right).FamilyLabel = w;
-        var d = Length("Depth");
+        var d = Length("Depth", depth);
         Between(Line.CreateBound(new XYZ(width / 2 + 0.5, 0, 0), new XYZ(width / 2 + 0.5, depth, 0)), front, back).FamilyLabel = d;
-        var h = Length("Height");
+        var h = Length("Height", height);
         fm.AssociateElementParameterToFamilyParameter(solid.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM), h);
-        fm.Set(w, width);
-        fm.Set(d, depth);
-        fm.Set(h, height);
+        at("regenerating");
+        family.Regenerate();
+        at("");
     }
 
     private sealed class Shape

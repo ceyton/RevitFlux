@@ -766,9 +766,22 @@ Fixed after that run. 906 tests R24/R26, R23 plugin and tools compile. NOT insta
 - First save: fin studies, package ledgers and monitor issues follow the model to its new key (Core/Memory/FirstSave);
   before, the next apply would have built the fins again. Unit tested only.
 
+Second run, f114c11 installed for Revit 2026, blank unsaved Project1:
+
+- Placement passed: 19 new fins within 1 mm of plan, outside the wall, depth outward; apply again = 0 written.
+  After a moved fin, a deleted fin, a locked bay, a 15 degree angle and grid C +600 mm: 11 updated in place and
+  right, the others untouched, last apply = 0 written. The plan view image agrees.
+- create_family box FAILED: "External component has thrown an exception", nothing loaded. Probable cause: the
+  size parameters were attached while still 0. Changed after the run (value first, then attach; the error names
+  its step); 906 tests R24/R26, R23 compiles. The changed Box method was then run by a script in a temporary
+  family in Revit 2026 (owner agreed; closed unsaved): made 60 x 250 x 2400, resized to 50 x 300 x 3600 and
+  80 x 450 x 3000, the solid measured exactly that, width centred and depth from y = 0. Not yet seen: the whole tool
+  (save, load into the project) and fins using it. NOT installed. The old order was not rerun, so the cause stays probable.
+- Seen: scripts that only touched the temporary family still moved the project's revision (14 to 17).
+- Not tested: sizes and the depth override (they need that family), first save with fins, the linked grid.
+
 ## Next concrete step
 
-Install for Revit 2026, then in a new blank project repeat steps 30-32 with a create_family box as the fin:
-each fin within 1 mm of its planned point, sizes set (notSet empty), a depth override, then a first save followed
-by apply = nothing to change. The linked grid needs a small saved structure model: ask the owner before saving or
-linking anything.
+Install for Revit 2026, make a fin with create_family box, then apply fins with it: notSet empty, sizes as planned, a depth
+override. Then a first save followed by apply = nothing to change, and a grid in a linked model: ask the owner
+before saving or linking anything.
