@@ -19,7 +19,7 @@ public enum Holder
     Template,
     /// <summary>A worksharing setting (workset closed for this user).</summary>
     Workset,
-    /// <summary>Another element (the door's host wall, a link instance).</summary>
+    /// <summary>Another element (a link instance).</summary>
     Other,
     /// <summary>Geometry: where the element is against crop, range or section box.</summary>
     Geometry
@@ -130,8 +130,6 @@ public static class VisibilityTrace
                     : new VisibilityFix { Action = "other", Reach = f.Holder == Holder.Element ? "element" : "view", Views = 1, Text = f.Holder == Holder.Element ? "check the element's phase created/demolished" : "change this view's phase or phase filter" };
             case "option":
                 return new VisibilityFix { Action = "other", Reach = "view", Views = 1, Text = "show that design option in this view (Visibility/Graphics > Design Options)" };
-            case "host":
-                return new VisibilityFix { Action = "other", Reach = "element", Views = 1, Target = f.Target, Text = $"the host is hidden ({f.Detail}): fix the host first, the door follows it" };
             case "link":
                 return new VisibilityFix { Action = "other", Reach = "view", Views = 1, Target = f.Target, Text = $"the link {f.Detail}: reload it or show it in this view" };
             default:

@@ -178,13 +178,12 @@ public class ExplainVisibilityTool : ICortexTool
         if (e.DesignOption != null && !e.DesignOption.IsPrimary)
             r.Add(new VisibilityFact { Check = "option", Hides = true, Certainty = Certainty.Likely, Detail = $"in secondary design option '{e.DesignOption.Name}' (shown only where the view picks that option)" });
 
-        // A hosted element follows its host: a hidden wall hides its doors.
+        // Revit draws a door whose wall is hidden (seen in a Revit 2026 plan): worth a mention, not a cause.
         if (e is FamilyInstance fi && fi.Host is Element host && !(host is RevitLinkInstance))
         {
             var hostHidden = host.IsHidden(view) || (host.Category != null && view.CanCategoryBeHidden(host.Category.Id) && view.GetCategoryHidden(host.Category.Id));
             r.Add(hostHidden
-                ? new VisibilityFact { Check = "host", Hides = true, Holder = Holder.Other, Target = ToolHelpers.GetElementIdValue(host.Id).ToString(), Certainty = Certainty.Likely,
-                    Detail = $"its host {host.Category?.Name} {ToolHelpers.GetElementIdValue(host.Id)} is hidden in this view" }
+                ? new VisibilityFact { Check = "host", Certainty = Certainty.Uncertain, Detail = $"its host {host.Category?.Name} {ToolHelpers.GetElementIdValue(host.Id)} is hidden in this view; that alone does not hide this element" }
                 : Pass("host"));
         }
         if (e is RevitLinkInstance link)

@@ -145,11 +145,11 @@ public class VisibilityTraceTests
 
         var hostHidden = VisibilityTrace.Describe(new List<VisibilityFact>
         {
-            new() { Check = "host", Hides = true, Holder = Holder.Other, Target = "123", Detail = "wall 123 is hidden in this view" }
-        }, inView: false);
-        Assert.Equal("other", hostHidden["causes"]![0]!["heldBy"]!.ToString());
-        Assert.Contains("host", hostHidden["fix"]!["do"]!.ToString());
-        Assert.Null(hostHidden["fix"]!["action"]);
+            new() { Check = "host", Certainty = Certainty.Uncertain, Detail = "its host Walls 123 is hidden in this view; that alone does not hide this element" }
+        }, inView: true);
+        Assert.Null(hostHidden["causes"]);
+        Assert.Null(hostHidden["fix"]);
+        Assert.Contains("Walls 123", hostHidden["uncertain"]!.ToString());
     }
 }
 

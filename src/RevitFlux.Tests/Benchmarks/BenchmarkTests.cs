@@ -314,8 +314,10 @@ public class BenchmarkTests
 /// <summary>
 /// 100 repeated edits with cancelled jobs and document switches between them: no write in the
 /// wrong document, nothing runs twice, the queue ends empty, memory does not keep growing.
-/// Deterministic (seeded), so it runs in every build.
+/// Deterministic (seeded), so it runs in every build; alone, because the memory it measures is
+/// the whole process's and other tests would count as growth.
 /// </summary>
+[Collection(RunsAlone.Name)]
 public class QueueSoakTests
 {
     private sealed class Edit : ICortexTool
@@ -378,4 +380,10 @@ public class QueueSoakTests
             else Assert.True(memory - memoryAfterFirst < 8 * 1024 * 1024, $"memory grew {(memory - memoryAfterFirst) / 1024} KiB");
         }
     }
+}
+
+[CollectionDefinition(Name, DisableParallelization = true)]
+public class RunsAlone
+{
+    public const string Name = "Runs alone";
 }

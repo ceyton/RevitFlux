@@ -676,7 +676,7 @@ Retest 2026-12-20 after the fixes (fixed build installed, new blank Project1, ch
 35. Hide a door's category through a template used by 3 plans -> explain_visibility names
    the template, "changes 3 views", and suggests detaching it for this view; hide the door
    in the view too -> fix is unhide (element) first. fix_visibility dryRun, then apply ->
-   inView true. Hide the host wall -> cause host, no automatic fix.
+   inView true. Hide the host wall -> the door stays in view, the host is only mentioned.
 36. `corrections consent` asks; record 3 tag-type corrections on L3 and 1 differing on L2 ->
    propose shows level L3, positives and negative; promote asks (critical) and adds an
    unapproved learned decision; `why` names it with its cases; `reverse` removes it.
@@ -707,7 +707,8 @@ again in a new blank project:
   safely because the template sets the scale. Now such a view takes the template's settings without the
   link and the plan says so: all 5 views at 1:50, the shared templates unchanged (1:20, 1:25).
 - New and seen working: a note for each view title that lands on another view or off the sheet.
-- Not checked: one undo per room (needs Ctrl+Z in Revit), the Cancel button of an approval.
+- One Ctrl+Z removed the last room's package only (B-102 and its 5 views); B-105 and B-101 intact.
+- Not checked: the Cancel button of an approval.
 - Open: one crop margin per elevation, measured from its height, also widens it sideways (380 mm used,
   270 mm on the reference's sides); titles are placed by Revit, not as on the reference.
 
@@ -720,11 +721,11 @@ again in a new blank project:
 - Graph conflicts show lengths in mm and other quantities in the project's unit (stored values unchanged).
 - model_index: schedule templates are no longer reached by a change.
 - tag_elements: no null fields.
-- Still open: explain_visibility inView for a door with a hidden host (check what Revit draws first);
-  approval waits counted as tool time; a rolled-back atomic batch lists warnings and moves the revision.
+- explain_visibility: a hidden host is no longer given as a cause. Seen live: with every wall hidden in a
+  plan, Revit 2026 still draws the doors, so inView true was right and the cause was wrong.
+- Still open: approval waits counted as tool time; a rolled-back atomic batch lists warnings and moves the revision.
 
 ## Next concrete step
 
-One Ctrl+Z after an apply (must remove one room's package only). Then install this build and check the
-fixes above in a blank project (a create with a wrong category, a height conflict, impact on a door),
+Install this build and check the fixes above in a blank project (a create with a wrong category, a height conflict, impact on a door),
 then the facade fin steps 30-32.
