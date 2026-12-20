@@ -397,6 +397,34 @@ public class ModelGuardTests
     }
 
     [Fact]
+    public void Store_GraphBuiltInMemory_KeepsOneWorkflowId_AndRevision()
+    {
+        // Host test 2026-12-17: graph create saved no workflowId, so every load invented one:
+        // each apply made new elements and every edit was refused as changed.
+        var folder = Path.Combine(Path.GetTempPath(), "rf-graphs-" + Guid.NewGuid().ToString("N"));
+        var store = new GraphStore(folder);
+        var made = new FluxGraph { Name = "Made" };
+        made.Add(new GraphNode { Id = "n1", Kind = NodeKind.Number, Value = 3000 });
+        made.WorkflowId = null;
+        made.Nodes[0].Uid = null;
+        store.Save(made);
+        var first = store.Load("Made")!;
+        var second = store.Load("Made")!;
+        Assert.False(string.IsNullOrEmpty(first.WorkflowId));
+        Assert.Equal(first.WorkflowId, second.WorkflowId);
+        Assert.Equal(GraphRevision.Of(first), GraphRevision.Of(second));
+
+        // A file 0.3.0 already wrote without the id keeps the one its first load gives it.
+        var o = JObject.Parse(File.ReadAllText(store.PathFor("Made")));
+        o.Remove("workflowId");
+        File.WriteAllText(store.PathFor("Old 030"), o.ToString());
+        var a = store.Load("Old 030")!;
+        var b = store.Load("Old 030")!;
+        Assert.Equal(a.WorkflowId, b.WorkflowId);
+        Assert.Equal(GraphRevision.Of(a), GraphRevision.Of(b));
+    }
+
+    [Fact]
     public void Revision_IgnoresLayout_FollowsDefinition()
     {
         var g = LivePreviewTests.Walls();

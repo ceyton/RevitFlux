@@ -42,6 +42,8 @@ public class BatchCreateSheetsTool : ICortexTool
             using var tx = new Transaction(doc, "RevitFlux: Batch Create Sheets");
             var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
             tx.Start();
+            var taken = new HashSet<string>(new FilteredElementCollector(doc).OfClass(typeof(ViewSheet))
+                .Cast<ViewSheet>().Select(s => s.SheetNumber), StringComparer.OrdinalIgnoreCase);
 
             foreach (var sheetDef in sheetsArray)
             {
@@ -57,6 +59,16 @@ public class BatchCreateSheetsTool : ICortexTool
                     continue;
                 }
 
+                if (!string.IsNullOrEmpty(number) && taken.Contains(number!))
+                {
+                    results.Add(new { number, name, success = false, reason = $"Sheet number '{number}' is already in use: nothing was made for it." });
+                    continue;
+                }
+
+                // One sub-transaction per sheet: a sheet that fails half way (number, name,
+                // viewport) is taken back whole instead of being left as an "Unnamed" sheet.
+                using var sub = new SubTransaction(doc);
+                sub.Start();
                 try
                 {
                     var sheet = ViewSheet.Create(doc, tbId);
@@ -90,13 +102,21 @@ public class BatchCreateSheetsTool : ICortexTool
                         success = true,
                         placedViews
                     });
+                    sub.Commit();
+                    taken.Add(sheet.SheetNumber);
                 }
                 catch (Exception ex)
                 {
-                    results.Add(new { number, name, success = false, reason = ex.Message });
+                    if (sub.HasStarted() && !sub.HasEnded()) sub.RollBack();
+                    results.Add(new { number, name, success = false, reason = ex.Message + " Nothing was made for it." });
                 }
             }
 
+            if (!results.Any(r => ((dynamic)r).success))
+            {
+                tx.RollBack();
+                return CortexResult<object>.Ok(new { createdCount = 0, sheets = results });
+            }
             if (tx.Commit() != TransactionStatus.Committed)
                 return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
                     $"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}",

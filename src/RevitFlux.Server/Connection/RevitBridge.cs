@@ -245,6 +245,12 @@ public sealed class RevitConnectionManager
     internal static JObject Collected => new() { ["success"] = true, ["batched"] = true };
 
     private readonly SemaphoreSlim _mutex = new(1, 1);
+    private int _waiting;
+
+    /// <summary>Calls that may wait for Revit behind the one being sent; the next is refused at
+    /// once, before anything runs (the add-in has the same limit for all clients together).</summary>
+    public int MaxWaiting { get; set; } = 64;
+
     private readonly int _port;
     private readonly string? _instancesFolder;
     private int? _chosen;
@@ -306,7 +312,15 @@ public sealed class RevitConnectionManager
             parameters["idempotencyKey"] = key;
         if (RequestedRevision.Value is long revision && parameters["ifRevision"] == null)
             parameters["ifRevision"] = revision;
-        await _mutex.WaitAsync(ct);
+        if (Interlocked.Increment(ref _waiting) > MaxWaiting)
+        {
+            var waiting = Interlocked.Decrement(ref _waiting);
+            return RevitBridge.Failure("Busy",
+                $"Revit is busy: {waiting} calls from this session are waiting. '{method}' did NOT run; nothing was changed.",
+                "Wait for the calls already sent, then send it again.");
+        }
+        try { await _mutex.WaitAsync(ct); }
+        finally { Interlocked.Decrement(ref _waiting); }
         try
         {
             var live = Live();

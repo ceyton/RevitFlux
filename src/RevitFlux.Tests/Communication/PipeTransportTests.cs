@@ -255,6 +255,34 @@ public class PipeTransportTests
     }
 
     [Fact]
+    public async Task ServerLine_IsBounded_ExtraCallsAreRefusedAtOnce()
+    {
+        // Host test 2026-12-17: the server sends one call at a time and kept the rest in an
+        // unbounded line, so the add-in's own limit was never reached from one session.
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        try
+        {
+            var revit = new RevitConnectionManager(port, TempFolder()) { MaxWaiting = 2 };
+            var held = revit.ExecuteAsync("slow", new JObject(), 1);   // sent, never answered
+            await Task.Delay(200);
+            var waiting = new[] { revit.ExecuteAsync("a", new JObject(), 1), revit.ExecuteAsync("b", new JObject(), 1) };
+            await Task.Delay(100);
+            var started = DateTime.UtcNow;
+            var refused = await revit.ExecuteAsync("c", new JObject(), 3);
+            Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(1));
+            Assert.Equal("Busy", refused["error"]!["code"]!.ToString());
+            Assert.Contains("did NOT run", refused["error"]!["message"]!.ToString());
+            await Task.WhenAll(waiting.Append(held));
+            // Once the line has emptied, calls are taken again.
+            var later = await revit.ExecuteAsync("d", new JObject(), 1);
+            Assert.NotEqual("Busy", later["error"]?["code"]?.ToString());
+        }
+        finally { listener.Stop(); }
+    }
+
+    [Fact]
     public async Task NoInstances_UsesTcpAsBefore()
     {
         var revit = new RevitConnectionManager(1, TempFolder());

@@ -20,6 +20,18 @@ public class SilentDropDiagnosticsSourceTests
     }
 
     [Fact]
+    public void BatchCreateSheets_TakesAFailedSheetBackWhole()
+    {
+        // Host test 2026-12-17: a taken number left an "Unnamed" sheet with a viewport and
+        // title block while the reply said 0 created.
+        var src = ReadTool("Sheets", "BatchCreateSheetsTool.cs");
+        Assert.Contains("is already in use: nothing was made for it.", src);
+        Assert.Contains("using var sub = new SubTransaction(doc);", src);
+        Assert.Contains("sub.RollBack();", src);
+        Assert.Contains("tx.RollBack();", src);
+    }
+
+    [Fact]
     public void PurgeUnused_SurfacesDeleteFailures()
     {
         var src = ReadTool("Project", "PurgeUnusedTool.cs");

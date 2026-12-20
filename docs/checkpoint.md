@@ -504,6 +504,73 @@ Not done in milestone 3:
   - a clean-room walkthrough document;
   - reuse of wire paths on a structure change.
 
+## Host results 2026-12-17 (Revit 2026.5, 0.3.0 at 9052fdd, blank unsaved Project1)
+
+Installed with deploy.ps1 (version and hash checks, backup kept). Checked first: no file path,
+not workshared, unmodified, one Revit instance, active plan view. Approval dialogs were clicked
+by the owner.
+
+Host-verified (passed):
+- 1-3 blank check; level preview creates nothing; delete preview lists the level and keeps it.
+- 4-5 delete through operate_element and a grid with dryRun are refused, nothing changes
+  (operate_element cannot preview a delete, by design: the step text was out of date).
+- 6 batch keeps 1, reports 1 not started; atomic rolls everything back.
+- 8 door tags from an example: 2 retained, 5 proposed; 4 applied and verified; rerun proposes
+  only the one left out; a moved tag is kept; an old digest is refused after a note was added
+  and the new proposal avoids the note. (The seventh door found a free alternate instead of
+  being unresolved.)
+- 10 idempotencyKey: second call replayed, other arguments with the same key refused.
+- 11 delegation (owner clicked Allow): door apply ran with approvedBy delegation, counted, stopped.
+- 14 / 16 brief: view, level, phase, units, memory until close; after moving a door it lists
+  inputsChanged and the hand-moved tags (editedByHand) with dependent work.
+- 15 decision approve waited for the owner's click (16 s); applicable in "west wing", not in
+  "accessible rooms". (Cancel path not tried.)
+- 18 index impact: tag -> view -> viewport -> sheet verified; schedules possible.
+- 19 ifRevision: current runs, stale refused with nothing changed; a preview does not move the revision.
+- 33 door monitor: one issue per plan, resolved after tagging the rest.
+- 34 sheet_drift + room_boundaries: one issue each; exception holds, reopens ("expired") when
+  the wall moves again; defer quiets the sheet issue.
+- 35 hidden door: cause element, fix unhide, inView true after; hidden host wall -> cause host, no auto fix.
+- 36 corrections: consent, 3 + 1 cases, propose L3 with positive/negative, promote adds an
+  unapproved learned decision, why names it with its cases (context needs the category), reverse.
+- 37 metrics: 206 calls with phases; the files hold no view names, title, ids, rule text or user name.
+
+Failed or blocked:
+- **20-22, 24 graph binding (milestone 4)**: `graph create` saves the graph without a
+  workflowId. Every load invents a new one, so every Apply creates new elements (3 walls from
+  3 applies, three binding files) and the revision changes on every read, so `graph edit`
+  is always refused. Blocks update in place, "nothing to change", hand-edit keeping and edits.
+- **38 queue limit**: the server sends calls to Revit one at a time (RevitBridge mutex); the
+  plugin's 64 limit is only reachable with many servers at once, and the server's own line is
+  unbounded. 70 reads during a 7 s export all succeeded, none refused.
+
+Other findings:
+- batch_create_sheets with a taken number leaves a half-made "Unnamed" sheet (C102 with a
+  viewport and title block) and replies createdCount 0 while modelChanges says added 6.
+- Approval waits count as tool time in metrics (monitors/decisions p95 14-16 s).
+- create_point_based_element's description says location/typeName/levelName; the tool reads
+  locationPoint/typeId/hostWallId. create_line_based_element needs OST_Walls (not "Walls"),
+  baseLevel is an elevation, and "Successfully created 0" is not reported as a failure.
+- model_index impact follows schedule templates as "possible" (29 possible items for one door).
+- tag_elements (plain) reply carries null fields; an atomic batch reply lists a warning for
+  rolled-back elements and its revision still moves.
+- explain_visibility reports inView true for a door whose host wall is hidden.
+
+Not run this time: 7 (superseded by graph binding), 9 (two projects), 12 (killing Revit), 13
+(panel task rows, not looked at), 17 (needs a save), 23 (format 1 upgrade), 25-29 (drawing
+package seeding), 30-32 (no fin family in a blank project; a link needs a saved model), 39
+rollback for real (install part done: versions 0.3.0+9052fdd).
+
+Retest 2026-12-20 after the fixes (fixed build installed, new blank Project1, checked first):
+- **20-22 now pass**: Apply makes the wall once; the same Apply again is "unchanged", writes 0;
+  a new height updates the same element in place; Comments set by hand survive; a height set
+  by hand plus a new slider value is a conflict on the height only, apply waits; keepMine keeps
+  it. One binding file per graph. (The conflict shows lengths in feet, not mm: open.)
+- **24 now passes**: edit with the current revision changes the graph; the old revision is refused.
+- **38 now passes**: 80 reads behind a 5.6 s export: 64 waited and ran, 16 refused at once with
+  "Busy ... did NOT run". Which calls are refused follows arrival at the server, not send order.
+- **Sheets**: a taken number is refused with nothing made; in a mixed batch only the good sheet is made.
+
 ## Host verification steps (blank unsaved project, Revit 2024 and 2026)
 
 1. `get_project_info`: filePath empty, not workshared, no elements beyond the template.
@@ -624,7 +691,5 @@ Not done in milestone 3:
 
 ## Next concrete step
 
-Push so CI runs for the first time and fix what it finds (WPF windows on a hosted runner,
-powershell.exe in the deploy test). Then host-verify steps 8-39 in blank Revit 2026 projects
-(owner switches RevitFlux on; install needs the owner's yes). Every milestone is built and
-tested off-host; none is host-verified yet, so nothing is production-ready.
+Drawing package steps 25-29 in a seeded blank project; then the smaller host findings
+(conflict units, create_point_based_element description, impact noise, nulls in replies).

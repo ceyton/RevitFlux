@@ -56,6 +56,7 @@ public sealed class GraphStore
         var text = File.ReadAllText(path, Encoding.UTF8);
         var graph = FluxGraph.FromJson(text);
         if (graph.LoadedFormat < FluxGraph.Version) Migrate(path, text, graph);
+        else if (!HasWorkflowId(text)) KeepIdentity(path, graph);
         return graph;
     }
 
@@ -79,6 +80,23 @@ public sealed class GraphStore
         }
     }
 
+    private static bool HasWorkflowId(string text)
+    {
+        try { return !string.IsNullOrEmpty(Newtonsoft.Json.Linq.JObject.Parse(text)["workflowId"]?.ToString()); }
+        catch (Newtonsoft.Json.JsonException) { return false; }
+    }
+
+    /// <summary>A current-format file saved without a workflow id (0.3.0 wrote those at create)
+    /// gets the id this load gave it, once, so applies and edits see the same workflow.</summary>
+    private void KeepIdentity(string path, FluxGraph graph)
+    {
+        try { Storage.AtomicFile.WriteText(path, graph.ToJson()); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MigrationNote = $"'{graph.Name}' has no workflow id on disk and could not be saved ({ex.Message}): save it to keep what it made linked.";
+        }
+    }
+
     /// <summary>What the last load did to an older file, or null.</summary>
     public string? MigrationNote { get; private set; }
 
@@ -86,6 +104,9 @@ public sealed class GraphStore
     public string Save(FluxGraph graph)
     {
         graph.Name = string.IsNullOrWhiteSpace(graph.Name) ? "Untitled" : graph.Name.Trim();
+        // A graph built in memory (create, save from JSON) has no ids yet: give them before
+        // writing, or every load would invent a new workflow and lose what it made.
+        graph.EnsureIdentity();
         Directory.CreateDirectory(Folder);
         var path = PathFor(graph.Name);
         Storage.AtomicFile.WriteText(path, graph.ToJson());
