@@ -50,6 +50,9 @@ public static class CategoryResolver
             { "Levels", BuiltInCategory.OST_Levels },
             { "Views", BuiltInCategory.OST_Views },
             { "Sheets", BuiltInCategory.OST_Sheets },
+            // Groups and section marks are no entries of doc.Settings.Categories.
+            { "Detail Groups", BuiltInCategory.OST_IOSDetailGroups },
+            { "Model Groups", BuiltInCategory.OST_IOSModelGroups },
             { "Pipes", BuiltInCategory.OST_PipeCurves },
             { "PipeCurves", BuiltInCategory.OST_PipeCurves },
             { "Ducts", BuiltInCategory.OST_DuctCurves },
@@ -102,6 +105,11 @@ public static class CategoryResolver
             var cat = doc.Settings.Categories.Cast<Category>()
                 .FirstOrDefault(c => c.Id.Equals(new ElementId(bic.Value)));
             if (cat != null) return cat.Id;
+
+            // The settings list only holds the categories of the visibility dialog. Detail groups,
+            // section marks and others are categories all the same.
+            cat = Category.GetCategory(doc, bic.Value);
+            if (cat != null) return cat.Id;
         }
 
         var displayMatch = doc.Settings.Categories.Cast<Category>()
@@ -111,15 +119,19 @@ public static class CategoryResolver
 
     /// <summary>
     /// Resolves each name (OST_ name, English name or display name). Names that match nothing
-    /// are returned in <paramref name="unknown"/>.
+    /// are returned in <paramref name="unknown"/>. <paramref name="anyBuiltIn"/> also takes built-in
+    /// categories this document has no Category object for; good for filters only.
     /// </summary>
-    public static List<ElementId> ResolveMany(Document doc, IEnumerable<string> names, out List<string> unknown)
+    public static List<ElementId> ResolveMany(Document doc, IEnumerable<string> names, out List<string> unknown,
+        bool anyBuiltIn = false)
     {
         var ids = new List<ElementId>();
         unknown = new List<string>();
         foreach (var name in names)
         {
             var id = ResolveToId(doc, name);
+            if (id == null && anyBuiltIn && Resolve(name) is BuiltInCategory bic && Category.IsBuiltInCategoryValid(bic))
+                id = new ElementId(bic);
             if (id != null) { if (!ids.Contains(id)) ids.Add(id); }
             else unknown.Add(name);
         }

@@ -81,8 +81,8 @@ public static class ViewTools
         [Description("Maximum number of elements to return")] int? limit = 50,
         [Description("Model categories (OST_ or display names)")] string[]? modelCategoryList = null,
         [Description("Annotation categories (e.g. OST_Dimensions, Text Notes)")] string[]? annotationCategoryList = null,
-        [Description("Legacy single-category filter; mapped into modelCategoryList for backward compatibility")] string? categoryFilter = null,
-        [Description("Specific fields to include in the response")] string[]? fields = null,
+        [Description("Old form of modelCategoryList")] string? categoryFilter = null,
+        [Description("Return only id and these: name, category, typeName, familyName, location, Length or parameter names")] string[]? fields = null,
         CancellationToken ct = default)
     {
         var p = new JObject();

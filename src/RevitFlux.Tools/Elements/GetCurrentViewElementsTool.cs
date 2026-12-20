@@ -92,6 +92,8 @@ public class GetCurrentViewElementsTool : ICortexTool
         var limit                    = input["limit"]?.Value<int>() ?? 200;
         var fields                   = input["fields"]?.ToObject<string[]>();
         if (limit <= 0) limit = 200;
+        var wanted = FieldList.Normalize(fields);
+        var onlyFields = fields != null && fields.Any(f => !string.IsNullOrWhiteSpace(f));
 
         IEnumerable<string> allCategories;
         var defaults = modelCategoryTokens == null && annotationCategoryTokens == null;
@@ -103,7 +105,7 @@ public class GetCurrentViewElementsTool : ICortexTool
 
         try
         {
-            var categoryIds = Utilities.CategoryResolver.ResolveMany(doc, allCategories, out var unknown);
+            var categoryIds = Utilities.CategoryResolver.ResolveMany(doc, allCategories, out var unknown, anyBuiltIn: true);
             if (!defaults && unknown.Count > 0)
                 return CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
                     Utilities.CategoryResolver.Unknown(doc, unknown));
@@ -119,9 +121,7 @@ public class GetCurrentViewElementsTool : ICortexTool
             // limit, so a view with hundreds of thousands of dimensions stays fast.
             var filteredCount = Make().GetElementCount();
             var collector = Make();
-            var fieldSet = (fields != null && fields.Length > 0)
-                ? new HashSet<string>(fields, StringComparer.OrdinalIgnoreCase)
-                : null;
+            var foundFields = new HashSet<string>();
 
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var elementInfos = new List<object>();
@@ -134,7 +134,7 @@ public class GetCurrentViewElementsTool : ICortexTool
                     stopped = $"time budget of {TimeBudgetMs / 1000}s reached; narrow by category or lower limit";
                     break;
                 }
-                elementInfos.Add(BuildElementInfo(doc, e, view, fieldSet));
+                elementInfos.Add(onlyFields ? BuildRow(doc, e, wanted, foundFields) : BuildElementInfo(doc, e));
             }
 
             return CortexResult<object>.Ok(new
@@ -146,6 +146,7 @@ public class GetCurrentViewElementsTool : ICortexTool
                 returned             = elementInfos.Count,
                 truncated            = elementInfos.Count < filteredCount,
                 stopped,
+                unknownFields        = UnknownFields(wanted, foundFields, elementInfos.Count),
                 elements             = elementInfos
             });
         }
@@ -158,28 +159,71 @@ public class GetCurrentViewElementsTool : ICortexTool
 
     // ── Element info builder ───────────────────────────────────────────────
 
-    private static object BuildElementInfo(
-        Document doc,
-        Element element,
-        View activeView,
-        HashSet<string>? fieldSet)
+    /// <summary>The id and only the asked-for fields, with the same keys in every row.</summary>
+    private static Dictionary<string, object?> BuildRow(
+        Document doc, Element element, List<string> fields, HashSet<string> found)
+    {
+        var typeElem = new Lazy<Element?>(() => doc.GetElement(element.GetTypeId()));
+        var place = new Lazy<Dictionary<string, object?>?>(() => GetLocation(element));
+        var row = new Dictionary<string, object?> { ["id"] = Utilities.ToolHelpers.GetElementIdValue(element.Id) };
+        foreach (var field in fields)
+        {
+            switch (field)
+            {
+                case "uniqueId": row[field] = element.UniqueId; break;
+                case "name": row[field] = element.Name; break;
+                case "category": row[field] = element.Category?.Name; break;
+                case "typeName": row[field] = typeElem.Value?.Name; break;
+                case "familyName": row[field] = GetFamilyName(element, typeElem.Value); break;
+                case "location": row[field] = place.Value; break;
+                case "LocationX": row[field] = Coordinate(place.Value, "x"); break;
+                case "LocationY": row[field] = Coordinate(place.Value, "y"); break;
+                case "LocationZ": row[field] = Coordinate(place.Value, "z"); break;
+                case "Length": row[field] = Coordinate(place.Value, "lengthMm") ?? Parameter(element, field); break;
+                case "StartX": case "StartY": case "StartZ":
+                case "EndX": case "EndY": case "EndZ":
+                    row[field] = Coordinate(place.Value, char.ToLowerInvariant(field[0]) + field.Substring(1));
+                    break;
+                default:
+                    var parameter = ParameterLookup.FindParameter(element, field, null, out _, out _);
+                    if (parameter != null) found.Add(field);
+                    row[field] = parameter == null ? null : Utilities.ParameterText.Display(parameter);
+                    break;
+            }
+        }
+        return row;
+    }
+
+    private static string? Parameter(Element element, string name)
+    {
+        var parameter = element.LookupParameter(name);
+        return parameter == null ? null : Utilities.ParameterText.Display(parameter);
+    }
+
+    private static object? Coordinate(Dictionary<string, object?>? place, string key) =>
+        place != null && place.TryGetValue(key, out var value) ? value : null;
+
+    /// <summary>Null when every asked-for name was found, so the normal reply stays short.</summary>
+    private static List<string>? UnknownFields(List<string> wanted, HashSet<string> found, int rows)
+    {
+        var unknown = rows == 0 ? new List<string>() : FieldList.Unknown(wanted, found);
+        return unknown.Count == 0 ? null : unknown;
+    }
+
+    private static object BuildElementInfo(Document doc, Element element)
     {
         var typeElem = doc.GetElement(element.GetTypeId());
 
         return new
         {
-#if REVIT2024_OR_GREATER
-            id           = element.Id.Value,
-#else
-            id           = (long)element.Id.IntegerValue,
-#endif
+            id           = Utilities.ToolHelpers.GetElementIdValue(element.Id),
             uniqueId     = element.UniqueId,
             name         = element.Name,
             category     = element.Category?.Name ?? "unknown",
             typeName     = typeElem?.Name,
             familyName   = GetFamilyName(element, typeElem),
             location     = GetLocation(element),
-            properties   = GetProperties(element, fieldSet)
+            properties   = GetProperties(element)
         };
     }
 
@@ -196,86 +240,75 @@ public class GetCurrentViewElementsTool : ICortexTool
         return null;
     }
 
-    private static object? GetLocation(Element element)
+    /// <summary>In mm. An element whose place cannot be read gives null, never an error for the whole list.</summary>
+    private static Dictionary<string, object?>? GetLocation(Element element)
     {
-        if (element.Location is LocationPoint lp)
+        try
         {
-            var pt = lp.Point;
-            return new
-            {
-                type = "point",
-                x    = pt.X * MmPerFoot,
-                y    = pt.Y * MmPerFoot,
-                z    = pt.Z * MmPerFoot
-            };
+            if (element.Location is LocationPoint lp)
+                return At("point", lp.Point);
+            return element.Location is LocationCurve lc && lc.Curve != null ? GetCurve(lc.Curve) : null;
         }
-
-        if (element.Location is LocationCurve lc)
+        catch (Autodesk.Revit.Exceptions.ApplicationException)
         {
-            var curve = lc.Curve;
-            var start = curve.GetEndPoint(0);
-            var end   = curve.GetEndPoint(1);
-            return new
-            {
-                type   = "curve",
-                startX = start.X * MmPerFoot,
-                startY = start.Y * MmPerFoot,
-                startZ = start.Z * MmPerFoot,
-                endX   = end.X * MmPerFoot,
-                endY   = end.Y * MmPerFoot,
-                endZ   = end.Z * MmPerFoot,
-                lengthMm = curve.Length * MmPerFoot
-            };
+            return null;
         }
-
-        return null;
     }
 
-    private static Dictionary<string, string> GetProperties(Element element, HashSet<string>? fieldSet)
+    private static Dictionary<string, object?> GetCurve(Curve curve)
     {
-        var props    = new Dictionary<string, string>();
-        bool filtered = fieldSet != null;
-
-        // ElementId
-        if (!filtered || fieldSet!.Contains("ElementId"))
+        if (curve.IsBound)
         {
-#if REVIT2024_OR_GREATER
-            props["ElementId"] = element.Id.Value.ToString();
-#else
-            props["ElementId"] = element.Id.IntegerValue.ToString();
-#endif
+            var start = curve.GetEndPoint(0);
+            var end   = curve.GetEndPoint(1);
+            return new Dictionary<string, object?>
+            {
+                ["type"]   = "curve",
+                ["startX"] = Mm(start.X),
+                ["startY"] = Mm(start.Y),
+                ["startZ"] = Mm(start.Z),
+                ["endX"]   = Mm(end.X),
+                ["endY"]   = Mm(end.Y),
+                ["endZ"]   = Mm(end.Z),
+                ["lengthMm"] = Mm(curve.Length)
+            };
         }
 
-        // Location coordinates are already in "location"; repeat them only when asked for.
-        if (!filtered) { }
-        else if (element.Location is LocationPoint lp2)
+        // A full circle or ellipse has no ends; asking for them throws.
+        if (curve is Arc arc)
         {
-            var pt = lp2.Point;
-            if (!filtered || fieldSet!.Contains("LocationX")) props["LocationX"] = (pt.X * MmPerFoot).ToString("F2");
-            if (!filtered || fieldSet!.Contains("LocationY")) props["LocationY"] = (pt.Y * MmPerFoot).ToString("F2");
-            if (!filtered || fieldSet!.Contains("LocationZ")) props["LocationZ"] = (pt.Z * MmPerFoot).ToString("F2");
+            var circle = At("circle", arc.Center);
+            circle["radiusMm"] = Mm(arc.Radius);
+            circle["lengthMm"] = Mm(2 * Math.PI * arc.Radius);
+            return circle;
         }
-        else if (element.Location is LocationCurve lc2)
+        if (curve is Ellipse ellipse)
         {
-            var curve  = lc2.Curve;
-            var start2 = curve.GetEndPoint(0);
-            var end2   = curve.GetEndPoint(1);
-            if (!filtered || fieldSet!.Contains("StartX")) props["StartX"] = (start2.X * MmPerFoot).ToString("F2");
-            if (!filtered || fieldSet!.Contains("StartY")) props["StartY"] = (start2.Y * MmPerFoot).ToString("F2");
-            if (!filtered || fieldSet!.Contains("StartZ")) props["StartZ"] = (start2.Z * MmPerFoot).ToString("F2");
-            if (!filtered || fieldSet!.Contains("EndX"))   props["EndX"]   = (end2.X * MmPerFoot).ToString("F2");
-            if (!filtered || fieldSet!.Contains("EndY"))   props["EndY"]   = (end2.Y * MmPerFoot).ToString("F2");
-            if (!filtered || fieldSet!.Contains("EndZ"))   props["EndZ"]   = (end2.Z * MmPerFoot).ToString("F2");
-            if (!filtered || fieldSet!.Contains("Length")) props["Length"]  = (curve.Length * MmPerFoot).ToString("F2");
+            var full = At("ellipse", ellipse.Center);
+            full["radiusXMm"] = Mm(ellipse.RadiusX);
+            full["radiusYMm"] = Mm(ellipse.RadiusY);
+            return full;
         }
+        return new Dictionary<string, object?> { ["type"] = "unbound" };
+    }
+
+    private static Dictionary<string, object?> At(string type, XYZ point) => new Dictionary<string, object?>
+    {
+        ["type"] = type, ["x"] = Mm(point.X), ["y"] = Mm(point.Y), ["z"] = Mm(point.Z)
+    };
+
+    private static double Mm(double feet) => feet * MmPerFoot;
+
+    private static Dictionary<string, string> GetProperties(Element element)
+    {
+        var props = new Dictionary<string, string>
+        {
+            ["ElementId"] = Utilities.ToolHelpers.GetElementIdValue(element.Id).ToString()
+        };
 
         // Common named parameters
-        var commonParams = new[] { "Comments", "Mark", "Level", "Family", "Type" };
-        foreach (var paramName in commonParams)
+        foreach (var paramName in new[] { "Comments", "Mark", "Level", "Family", "Type" })
         {
-            if (filtered && !fieldSet!.Contains(paramName))
-                continue;
-
             var param = element.LookupParameter(paramName);
             if (param == null || param.IsReadOnly) continue;
 
@@ -284,11 +317,7 @@ public class GetCurrentViewElementsTool : ICortexTool
                 StorageType.String    => param.AsString() ?? string.Empty,
                 StorageType.Double    => param.AsDouble().ToString("F2"),
                 StorageType.Integer   => param.AsInteger().ToString(),
-#if REVIT2024_OR_GREATER
-                StorageType.ElementId => param.AsElementId().Value.ToString(),
-#else
-                StorageType.ElementId => param.AsElementId().IntegerValue.ToString(),
-#endif
+                StorageType.ElementId => Utilities.ToolHelpers.GetElementIdValue(param.AsElementId()).ToString(),
                 _                     => null
             };
 
