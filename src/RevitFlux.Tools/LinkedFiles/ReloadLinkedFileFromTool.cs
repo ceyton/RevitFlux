@@ -64,13 +64,14 @@ public class ReloadLinkedFileFromTool : ICortexTool
             catch { /* old path unavailable */ }
 
             if (!session.RequestConfirmation("repath linked file", 1,
-                $"Repath '{linkType.Name}' from '{oldPath}' to '{newPath}'"))
+                $"Repath '{linkType.Name}' from '{oldPath}' to '{newPath}'. {LinkLoading.UndoNote}"))
                 return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
             var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(newPath);
 
             // LoadFrom is not a transactable operation — must be called outside a Transaction
-            linkType.LoadFrom(modelPath, new WorksetConfiguration());
+            var problem = LinkLoading.Load(doc, () => linkType.LoadFrom(modelPath, new WorksetConfiguration()));
+            if (problem != null) return problem;
 
             return CortexResult<object>.Ok(new
             {

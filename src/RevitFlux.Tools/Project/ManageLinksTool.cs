@@ -6,6 +6,7 @@ using Newtonsoft.Json.Linq;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
+using RevitFlux.Tools.LinkedFiles;
 using RevitFlux.Tools.Utilities;
 
 namespace RevitFlux.Tools.Project;
@@ -102,17 +103,11 @@ public class ManageLinksTool : ICortexTool
         if (linkType == null)
             return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "Link type not found");
 
-        if (!session.RequestConfirmation("reload link", 1, linkInstance.Name))
+        if (!session.RequestConfirmation("reload link", 1, $"{linkInstance.Name}. {LinkLoading.UndoNote}"))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
-        using var tx = new Transaction(doc, "RevitFlux: Reload Link");
-        var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
-        tx.Start();
-        linkType.Reload();
-        if (tx.Commit() != TransactionStatus.Committed)
-            return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
-                $"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}",
-                suggestion: "Fix the reported model errors and retry.");
+        var problem = LinkLoading.Load(doc, () => linkType.Reload());
+        if (problem != null) return problem;
 
         return CortexResult<object>.Ok(new { linkId, name = linkInstance.Name, action = "reloaded" });
     }
@@ -134,17 +129,12 @@ public class ManageLinksTool : ICortexTool
         if (linkType == null)
             return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "Link type not found");
 
-        if (!session.RequestConfirmation("unload link", 1, linkInstance.Name))
+        if (!session.RequestConfirmation("unload link", 1, $"{linkInstance.Name}. {LinkLoading.UndoNote}"))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
-        using var tx = new Transaction(doc, "RevitFlux: Unload Link");
-        var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
-        tx.Start();
+        var problem = LinkLoading.Blocked(doc);
+        if (problem != null) return problem;
         linkType.Unload(null);
-        if (tx.Commit() != TransactionStatus.Committed)
-            return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
-                $"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}",
-                suggestion: "Fix the reported model errors and retry.");
 
         return CortexResult<object>.Ok(new { linkId, name = linkInstance.Name, action = "unloaded" });
     }
@@ -158,6 +148,10 @@ public class ManageLinksTool : ICortexTool
         if (string.IsNullOrWhiteSpace(newPath))
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
                 "newPath required for reload_from", suggestion: "Provide the absolute path to reload the link from");
+        if (!PathSafety.TryResolveSafe(newPath, out var safePath, out var pathError, allowUnc: true))
+            return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, pathError,
+                suggestion: "Provide a path under Documents, Desktop, Downloads, the user profile, temp, or a network share");
+        newPath = safePath;
 
         var linkInstance = doc.GetElement(ToolHelpers.ToElementId(linkId)) as RevitLinkInstance;
         if (linkInstance == null)
@@ -167,19 +161,13 @@ public class ManageLinksTool : ICortexTool
         if (linkType == null)
             return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "Link type not found");
 
-        if (!session.RequestConfirmation("reload link from new path", 1, linkInstance.Name))
+        if (!session.RequestConfirmation("reload link from new path", 1, $"{linkInstance.Name}. {LinkLoading.UndoNote}"))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
         var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(newPath);
 
-        using var tx = new Transaction(doc, "RevitFlux: Reload Link From");
-        var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
-        tx.Start();
-        linkType.LoadFrom(modelPath, new WorksetConfiguration());
-        if (tx.Commit() != TransactionStatus.Committed)
-            return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
-                $"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}",
-                suggestion: "Fix the reported model errors and retry.");
+        var problem = LinkLoading.Load(doc, () => linkType.LoadFrom(modelPath, new WorksetConfiguration()));
+        if (problem != null) return problem;
 
         return CortexResult<object>.Ok(new { linkId, name = linkInstance.Name, action = "reloaded_from", newPath });
     }

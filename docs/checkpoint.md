@@ -780,8 +780,27 @@ Second run, f114c11 installed for Revit 2026, blank unsaved Project1:
 - Seen: scripts that only touched the temporary family still moved the project's revision (14 to 17).
 - Not tested: sizes and the depth override (they need that family), first save with fins, the linked grid.
 
+Third run, 2d59574 installed for Revit 2026, blank unsaved Project1:
+
+- create_family box passed as a whole tool: made, saved in ~/.revitflux/families, loaded, listed by resolve as a
+  fin type.
+- Cancel on an approval passed (not tested before): the fin build answered "Cancelled: nothing changed", no fin in
+  the model, revision unchanged.
+- Sizes passed: 19 fins within 1 mm of plan in place and size (50 x 300 x 3600), notSet empty; apply again = 0 written;
+  a depth override of 450 changed that one fin, same id.
+- First save passed: fin-test.rvt saved (asked), then apply = 0 written, 19 fins known under the new key.
+- Linked grid NOT tested: add_linked_file failed ("no open transaction"). With grid C gone and no link, the fins
+  were laid out for bay B|end (12 made, 12 removed), as they should.
+
+Fixed after that run; tests pass on R24/R26, R23 compiles; NOT installed, NOT seen in Revit:
+
+- add_linked_file makes the link in one transaction and reports a model Revit could not load.
+- manage_links reload, reload_from and unload opened a transaction, which the API forbids: they open none now, and
+  reload_linked_file_from too reports a failed load. The confirmation says the undo history is cleared.
+- manage_links reload_from checks the path as the other link tools do.
+
 ## Next concrete step
 
-Install for Revit 2026, make a fin with create_family box, then apply fins with it: notSet empty, sizes as planned, a depth
-override. Then a first save followed by apply = nothing to change, and a grid in a linked model: ask the owner
-before saving or linking anything.
+Install, then in a blank project (or the saved fin-test.rvt, which is a test file): link fin-structure.rvt (grid C only),
+resolve shows "C at 16000 (fin-structure)", move the link 600 mm -> only B|C and C|end change; then manage_links
+unload and reload. On 2026-12-20 the owner allowed saving and linking these two files in %TEMP%\RevitFlux.

@@ -34,6 +34,7 @@ public class PathSafetySourceTests
     // Link tools (UNC allowed).
     [InlineData("LinkedFiles", "AddLinkedFileTool.cs")]
     [InlineData("LinkedFiles", "ReloadLinkedFileFromTool.cs")]
+    [InlineData("Project", "ManageLinksTool.cs")]
     public void PathAcceptingTool_CallsPathSafety(string folder, string file)
     {
         var src = ReadTool(folder, file);
@@ -43,6 +44,7 @@ public class PathSafetySourceTests
     [Theory]
     [InlineData("LinkedFiles", "AddLinkedFileTool.cs")]
     [InlineData("LinkedFiles", "ReloadLinkedFileFromTool.cs")]
+    [InlineData("Project", "ManageLinksTool.cs")]
     public void LinkTool_AllowsNetworkPaths(string folder, string file)
     {
         var src = ReadTool(folder, file);

@@ -53,25 +53,25 @@ public class AddLinkedFileTool : ICortexTool
             var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(filePath);
             var options = new RevitLinkOptions(false); // false = not relative path
 
-            // RevitLinkType.Create and RevitLinkInstance.Create are not transactable
-            var linkLoadResult = RevitLinkType.Create(doc, modelPath, options);
-            var linkTypeId = linkLoadResult.ElementId;
-
-            var instance = RevitLinkInstance.Create(doc, linkTypeId);
-
-            // MoveElement requires a Transaction
-            if (Math.Abs(positionX) > 0.001 || Math.Abs(positionY) > 0.001 || Math.Abs(positionZ) > 0.001)
+            // Creating the type loads the model; unlike a reload, all of it belongs in a transaction.
+            using var tx = new Transaction(doc, "RevitFlux: Add Link");
+            var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
+            tx.Start();
+            var loaded = RevitLinkType.Create(doc, modelPath, options);
+            var problem = LinkLoading.Problem(loaded);
+            if (problem != null)
             {
-                using var tx = new Transaction(doc, "RevitFlux: Position Linked File");
-                var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
-                tx.Start();
-                var offset = new XYZ(positionX / MmPerFoot, positionY / MmPerFoot, positionZ / MmPerFoot);
-                ElementTransformUtils.MoveElement(doc, instance.Id, offset);
-                if (tx.Commit() != TransactionStatus.Committed)
-                    return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
-                        $"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}",
-                        suggestion: "Fix the reported model errors and retry.");
+                tx.RollBack();
+                return problem;
             }
+            var linkTypeId = loaded.ElementId;
+            var instance = RevitLinkInstance.Create(doc, linkTypeId);
+            if (Math.Abs(positionX) > 0.001 || Math.Abs(positionY) > 0.001 || Math.Abs(positionZ) > 0.001)
+                ElementTransformUtils.MoveElement(doc, instance.Id, new XYZ(positionX / MmPerFoot, positionY / MmPerFoot, positionZ / MmPerFoot));
+            if (tx.Commit() != TransactionStatus.Committed)
+                return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
+                    $"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}",
+                    suggestion: "Fix the reported model errors and retry.");
 
             return CortexResult<object>.Ok(new
             {
