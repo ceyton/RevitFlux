@@ -65,6 +65,7 @@ public class TransactionFailureHandlingSourceTests
     [InlineData("Parameters", "ManageProjectParametersTool.cs")]
     [InlineData("Annotations", "TagRoomsTool.cs")]
     [InlineData("Annotations", "TagWallsTool.cs")]
+    [InlineData("Annotations", "EditTagsTool.cs")]
     [InlineData("Annotations", "CreateTextNoteTool.cs")]
     [InlineData("Annotations", "CreateColorLegendTool.cs")]
     [InlineData("Annotations", "CreateDimensionsTool.cs")]
