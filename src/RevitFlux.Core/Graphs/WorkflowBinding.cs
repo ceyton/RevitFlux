@@ -64,10 +64,21 @@ public sealed class WorkflowBinding
     [JsonProperty("workflowId")] public string WorkflowId { get; set; } = "";
     [JsonProperty("models")] public Dictionary<string, ModelBinding> Models { get; set; } = new Dictionary<string, ModelBinding>(StringComparer.Ordinal);
 
-    public ModelBinding For(string modelKey)
+    /// <param name="token">The open document's token: what was made before the first save moves to
+    /// the saved model's key, so the next apply does not make it all again.</param>
+    public ModelBinding For(string modelKey, string? token = null)
     {
-        if (!Models.TryGetValue(modelKey, out var m)) Models[modelKey] = m = new ModelBinding();
-        return m;
+        if (Models.TryGetValue(modelKey, out var m)) return m;
+        var before = Models.Keys.FirstOrDefault(k => ModelKey.IsBeforeSave(k, token));
+        if (before != null)
+        {
+            m = Models[before];
+            Models.Remove(before);
+        }
+        // A closed unsaved model never comes back: its record only takes space.
+        var old = DateTime.UtcNow.AddDays(-30);
+        foreach (var k in Models.Where(x => ModelKey.IsUnsaved(x.Key) && x.Value.AppliedUtc < old).Select(x => x.Key).ToList()) Models.Remove(k);
+        return Models[modelKey] = m ?? new ModelBinding();
     }
 }
 

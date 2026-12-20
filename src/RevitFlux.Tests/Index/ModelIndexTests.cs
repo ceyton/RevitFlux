@@ -116,6 +116,11 @@ public class ModelIndexTests
         Assert.DoesNotContain(4002L, reached.Keys);
         Assert.DoesNotContain(3004L, reached.Keys);
         Assert.DoesNotContain(20L, reached.Keys); // the door does not change its host
+        var listed = IndexQueries.Affected(index, reached).Select(p => p.Key).ToList();
+        Assert.Contains(900L, listed);
+        Assert.DoesNotContain(3003L, listed);
+        Assert.DoesNotContain(listed, id => index.Node(id)!.Kind == "Category");
+        Assert.Contains(reached.Keys, id => index.Node(id)!.Kind == "Category");
         var verifiedOnly = IndexQueries.Impact(index, new long[] { 3003 }, out _, weakest: Evidence.Verified);
         Assert.DoesNotContain(900L, verifiedOnly.Keys);
         Assert.DoesNotContain(500L, verifiedOnly.Keys);

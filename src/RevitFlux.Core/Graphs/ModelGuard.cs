@@ -60,9 +60,24 @@ public static class ModelGuard
             node.Model = modelKey;
     }
 
+    /// <summary>The model was saved for the first time: ids recorded before that are still its ids.
+    /// Returns true when the graph changed.</summary>
+    public static bool FollowSave(FluxGraph graph, string modelKey, string? token)
+    {
+        var changed = false;
+        if (graph.RecordedIn != modelKey && ModelKey.IsBeforeSave(graph.RecordedIn, token)) { graph.RecordedIn = modelKey; changed = true; }
+        foreach (var node in graph.Nodes.Where(n => n.Model != modelKey && ModelKey.IsBeforeSave(n.Model, token)))
+        {
+            node.Model = modelKey;
+            changed = true;
+        }
+        return changed;
+    }
+
     /// <summary>A readable name for an identity key: "central:\\srv\a.rvt" -> "a.rvt".</summary>
     public static string Describe(string modelKey)
     {
+        modelKey = ModelKey.Readable(modelKey);
         var text = modelKey.Contains(':') ? modelKey.Substring(modelKey.IndexOf(':') + 1) : modelKey;
         var cut = Math.Max(text.LastIndexOf('\\'), text.LastIndexOf('/'));
         return cut >= 0 && cut < text.Length - 1 ? text.Substring(cut + 1) : text;

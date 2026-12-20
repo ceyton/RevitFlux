@@ -175,6 +175,7 @@ public class DelegationActionsTests
 
     [Theory]
     [InlineData("unsaved:Project1", "Project1")]
+    [InlineData("unsaved:Project1#doc-3-ab12cd34", "Project1")]
     [InlineData(@"path:c:\jobs\tower a.rvt", "tower a")]
     [InlineData("central:7f3c0b5e-1111-2222-3333-444455556666", null)]
     [InlineData("", null)]

@@ -93,6 +93,8 @@ public class RevitFluxApp : IExternalApplication
 
             _router = new CortexRouter(_session, analyzer);
             _router.DescribeDocument = Threading.DocumentScope.Describe;
+            var tokens = _router.DocumentTokens;
+            Threading.DocumentScope.TokenOf = doc => tokens.TokenOf(doc);
 
             var toolsAssembly = LoadToolsAssembly();
             if (toolsAssembly != null)

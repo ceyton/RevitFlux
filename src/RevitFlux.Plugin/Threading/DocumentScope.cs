@@ -5,6 +5,9 @@ namespace RevitFlux.Plugin.Threading;
 /// <summary>Revit side of a task's scope: durable model identity and the active view.</summary>
 internal static class DocumentScope
 {
+    /// <summary>The open document's token (set by the plugin at start).</summary>
+    public static System.Func<Document, string?>? TokenOf { get; set; }
+
     public static (string identity, long? viewId) Describe(object document)
     {
         if (document is not Document doc) return ("", null);
@@ -23,7 +26,7 @@ internal static class DocumentScope
             if (!string.IsNullOrEmpty(doc.PathName)) return "path:" + doc.PathName;
         }
         catch { /* identity is informational */ }
-        return "unsaved:" + doc.Title;
+        return Core.Graphs.ModelKey.Unsaved(doc.Title, TokenOf?.Invoke(doc));
     }
 
     public static long? ActiveViewOf(Document doc)

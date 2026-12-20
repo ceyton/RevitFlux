@@ -313,7 +313,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         var doc = session.Store.Get<object>("activeDocument") as Document;
         if (doc == null) return Fail("No document open in Revit");
         if (doc.IsReadOnly) return Fail("The model is read-only");
-        if (CheckModel(graph, input, DocumentScope.IdentityOf(doc)) is string wrongModel) return Fail(wrongModel);
+        if (CheckModel(graph, input, DocumentScope.IdentityOf(doc), session.DocumentToken) is string wrongModel) return Fail(wrongModel);
 
         var key = input["key"]?.Value<string>() ?? graph.Name;
         var replace = input["replace"]?.Value<bool?>() ?? true;
@@ -462,8 +462,11 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
 
     /// <summary>Why the graph must not run in this model, or null. bindModel:true binds a graph
     /// that does not say where its ids came from (saved, when it is a saved graph).</summary>
-    private string? CheckModel(FluxGraph graph, JObject input, string modelKey)
+    private string? CheckModel(FluxGraph graph, JObject input, string modelKey, string? token)
     {
+        // Saved as read from disk: the values of this run (set) do not belong in the file.
+        if (ModelGuard.FollowSave(graph, modelKey, token) && input["graph"] == null && _store.Load(graph.Name) is { } stored
+            && ModelGuard.FollowSave(stored, modelKey, token)) _store.Save(stored);
         var problem = ModelGuard.Problem(graph, modelKey);
         if (problem == null) return null;
         var unbound = graph.RecordedIn == null && graph.Nodes.All(n => n.Model == null || n.Model == modelKey);
@@ -481,7 +484,8 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         if (graph == null) return Fail(error!);
         if (ActiveModelKey(session) is not string model) return Fail("No document open in Revit");
         var file = _bindings.Load(graph.WorkflowId!);
-        if (!file.Models.TryGetValue(model, out var binding) || binding.Outputs.Count == 0)
+        var binding = file.For(model, session.DocumentToken);
+        if (binding.Outputs.Count == 0)
             return CortexResult<object>.Ok(new JObject { ["kept"] = 0 });
         var kept = binding.Outputs.Sum(o => o.Elements.Count);
         binding.Outputs.Clear();
@@ -571,10 +575,10 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         }
         if (apply && doc.IsReadOnly) return Fail("The model is read-only");
         var modelKey = DocumentScope.IdentityOf(doc);
-        if (CheckModel(graph, input, modelKey) is string wrongModel) return Fail(wrongModel);
+        if (CheckModel(graph, input, modelKey, session.DocumentToken) is string wrongModel) return Fail(wrongModel);
 
         var file = _bindings.Load(graph.WorkflowId!);
-        var binding = file.For(modelKey);
+        var binding = file.For(modelKey, session.DocumentToken);
         if (input["bindingVersion"]?.Value<int?>() is int seen && seen != binding.Version)
             return Fail($"What this workflow made here changed since version {seen} (now {binding.Version}): nothing was changed.", "Preview again, then apply.");
 

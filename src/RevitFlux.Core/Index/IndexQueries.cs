@@ -92,6 +92,12 @@ public static class IndexQueries
         return reached;
     }
 
+    /// <summary>The elements of an impact, strongest evidence first. Categories are steps on a path
+    /// ("schedules Doors"), not something a change affects.</summary>
+    public static List<KeyValuePair<long, EvidencePath>> Affected(ModelIndex index, Dictionary<long, EvidencePath> reached) =>
+        reached.Where(p => p.Value.Steps.Count > 0 && index.Node(p.Key)?.Kind != "Category")
+            .OrderByDescending(p => p.Value.Evidence).ThenBy(p => p.Value.Steps.Count).ToList();
+
     /// <summary>"Why is <paramref name="to"/> affected by <paramref name="from"/>?" The shortest path, or null.</summary>
     public static EvidencePath? Why(ModelIndex index, long from, long to, int maxDepth = 8, int maxNodes = 20000)
     {

@@ -360,6 +360,33 @@ public class ModelGuardTests
     }
 
     [Fact]
+    public void UnsavedModels_WithOneTitle_AreDifferent_AndTheFirstSaveKeepsWhatWasMade()
+    {
+        var first = ModelKey.Unsaved("Project1", "doc-1-aa");
+        var second = ModelKey.Unsaved("Project1", "doc-1-bb");
+        var file = new WorkflowBinding();
+        file.For(first, "doc-1-aa").Outputs.Add(new OutputRecord());
+        Assert.Empty(file.For(second, "doc-1-bb").Outputs);
+        // Saved: the same open document now has a path.
+        Assert.Single(file.For("path:C:\\a.rvt", "doc-1-aa").Outputs);
+        Assert.DoesNotContain(first, file.Models.Keys);
+
+        var g = FluxGraph.FromJson(Legacy);
+        ModelGuard.Bind(g, first);
+        Assert.Contains("another model (Project1)", ModelGuard.Problem(g, second));
+        Assert.False(ModelGuard.FollowSave(g, "path:C:\\b.rvt", "doc-1-bb"));
+        Assert.True(ModelGuard.FollowSave(g, "path:C:\\a.rvt", "doc-1-aa"));
+        Assert.Null(ModelGuard.Problem(g, "path:C:\\a.rvt"));
+
+        // Records of unsaved models that closed long ago are dropped; saved models stay.
+        file.Models[second].AppliedUtc = DateTime.UtcNow.AddDays(-40);
+        file.Models["path:C:\\a.rvt"].AppliedUtc = DateTime.UtcNow.AddDays(-40);
+        file.For("path:C:\\c.rvt");
+        Assert.DoesNotContain(second, file.Models.Keys);
+        Assert.Contains("path:C:\\a.rvt", file.Models.Keys);
+    }
+
+    [Fact]
     public void GraphWithoutIds_RunsAnywhere_PickedElements_BelongToTheirModel()
     {
         var g = LivePreviewTests.Walls();

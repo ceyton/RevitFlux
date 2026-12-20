@@ -57,7 +57,7 @@ public class ModelIndexTool : ICortexTool
                 var depth = Math.Max(1, Math.Min(8, input["depth"]?.Value<int?>() ?? IndexQueries.DefaultDepth));
                 var weakest = ParseEvidence(input["evidence"]?.ToString()) ?? Evidence.Possible;
                 var reached = IndexQueries.Impact(index, seeds, out var complete, depth, weakest: weakest);
-                var affected = reached.Where(p => !seeds.Contains(p.Key)).OrderByDescending(p => p.Value.Evidence).ThenBy(p => p.Value.Steps.Count).ToList();
+                var affected = IndexQueries.Affected(index, reached);
                 var rows = new JArray(affected.Take(MaxListed).Select(p =>
                 {
                     var o = p.Value.ToJson(index);

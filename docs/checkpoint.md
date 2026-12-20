@@ -712,7 +712,7 @@ again in a new blank project:
 - Open: one crop margin per elevation, measured from its height, also widens it sideways (380 mm used,
   270 mm on the reference's sides); titles are placed by Revit, not as on the reference.
 
-## Smaller host findings, fixed 2026-12-20 (903 tests R24/R26, R23 compiles; NOT installed, NOT seen in Revit)
+## Smaller host findings, fixed 2026-12-20 (190c494 installed for Revit 2026 and seen working in a blank project)
 
 - create_line/point/surface_based_element: nothing made is a failure; some made = success false, outcome
   partial, failedCount; an element Revit rolled back is no longer listed as created. "Walls" works as well
@@ -725,7 +725,20 @@ again in a new blank project:
   plan, Revit 2026 still draws the doors, so inView true was right and the cause was wrong.
 - Still open: approval waits counted as tool time; a rolled-back atomic batch lists warnings and moves the revision.
 
+Seen live: wrong category, zero length and missing location fail with the reason; one good and one bad wall =
+partial with one id; conflict shows 3000 / 3500 / 4000 mm and waits; applyProposed writes it on the same wall;
+a door's impact has no schedule template; a hidden wall is mentioned, not blamed.
+
+Found in that run and fixed after it (905 tests R24/R26, R23 compiles; NOT installed, NOT seen in Revit):
+
+- Every unsaved "Project1" was one model to graphs, so a graph's output from an earlier blank project showed as
+  missing. The key now holds the open document's token (Core/Graphs/ModelKey). On the first save what graphs
+  made, and the ids they hold, follow to the saved path; before, the next apply would have made it all again.
+  Records of unsaved models older than 30 days are dropped.
+- model_index impact listed categories as affected (7 of 15 for one door). They stay steps on a path only.
+
 ## Next concrete step
 
-Install this build and check the fixes above in a blank project (a create with a wrong category, a height conflict, impact on a door),
-then the facade fin steps 30-32.
+Install this build. In a new blank project: apply "Retest 0.3 wall" (must create, not "missing"), impact on a
+door (no categories). First save: needs the owner's OK to save a blank project in a temp folder, then apply
+again (must be unchanged). Then the facade fin steps 30-32.

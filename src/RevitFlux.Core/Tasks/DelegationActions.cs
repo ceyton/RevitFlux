@@ -138,7 +138,8 @@ public static class DelegationActions
     public static string? ModelName(string? identity)
     {
         if (string.IsNullOrEmpty(identity)) return null;
-        var i = identity!.IndexOf(':');
+        identity = Graphs.ModelKey.Readable(identity!);
+        var i = identity.IndexOf(':');
         var rest = i >= 0 ? identity.Substring(i + 1) : identity;
         if (identity.StartsWith("central:", StringComparison.Ordinal)) return null; // a GUID says nothing
         try { return Path.GetFileNameWithoutExtension(rest); } catch (ArgumentException) { return rest; }
