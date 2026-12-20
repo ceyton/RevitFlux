@@ -37,30 +37,7 @@ public class CreateSurfaceBasedElementTool : ICortexTool
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
                 "No active document in session");
 
-        var createdIds = new List<long>();
-        var warnings   = new List<string>();
-
-        foreach (var item in dataToken)
-        {
-            try
-            {
-                ProcessSurfaceElement(doc, (JObject)item, createdIds, warnings);
-            }
-            catch (Exception ex)
-            {
-                warnings.Add($"Failed to create element: {ex.Message}");
-            }
-        }
-
-        var message = $"Successfully created {createdIds.Count} element(s).";
-        if (warnings.Count > 0)
-            message += "\n\nWarnings:\n  - " + string.Join("\n  - ", warnings);
-
-        return CortexResult<object>.Ok(new
-        {
-            message,
-            createdElementIds = createdIds
-        });
+        return CreationReply.Run((JArray)dataToken, (item, ids, notes) => ProcessSurfaceElement(doc, item, ids, notes));
     }
 
     private static void ProcessSurfaceElement(Document doc, JObject item, List<long> createdIds, List<string> warnings)
@@ -290,7 +267,7 @@ public class CreateSurfaceBasedElementTool : ICortexTool
             }
 
             if (tx.Commit() != TransactionStatus.Committed)
-                warnings.Add($"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}");
+                throw new InvalidOperationException($"Revit rolled back the transaction: {TransactionFailureHandling.Describe(txFailures)}");
         }
         catch
         {

@@ -246,6 +246,8 @@ public class WorkflowBindingTests
         Assert.Equal(2, plan.Writes);
         var summary = plan.Summary();
         Assert.Equal(3500, summary["conflicts"]![0]!["fields"]![0]!["mine"]!.Value<double>());
+        plan.Display = (_, f, v) => f.Field + " " + v + " mm";
+        Assert.Equal("height 3500 mm", plan.Summary()["conflicts"]![0]!["fields"]![0]!["mine"]!.ToString());
 
         // Keep mine: written elsewhere, kept here, and not asked again for the same proposal.
         Assert.True(plan.Resolve(conflict.Key, "height", ConflictChoice.KeepMine));

@@ -38,38 +38,14 @@ public class CreateLineBasedElementTool : ICortexTool
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
                 "No active document in session");
 
-        var createdIds = new List<long>();
-        var warnings = new List<string>();
-
-        foreach (var item in dataToken)
-        {
-            try
-            {
-                ProcessLineElement(doc, (JObject)item, createdIds, warnings);
-            }
-            catch (Exception ex)
-            {
-                warnings.Add($"Failed to create element: {ex.Message}");
-            }
-        }
-
-        var message = $"Successfully created {createdIds.Count} element(s).";
-        if (warnings.Count > 0)
-            message += "\n\nWarnings:\n  - " + string.Join("\n  - ", warnings);
-
-        return CortexResult<object>.Ok(new
-        {
-            message,
-            createdElementIds = createdIds
-        });
+        return CreationReply.Run((JArray)dataToken, (item, ids, notes) => ProcessLineElement(doc, item, ids, notes));
     }
 
     private static void ProcessLineElement(Document doc, JObject item, List<long> createdIds, List<string> warnings)
     {
         // Parse category
         var categoryStr = item["category"]?.Value<string>() ?? "";
-        if (!Enum.TryParse(categoryStr.Replace(".", ""), true, out BuiltInCategory builtInCategory) ||
-            builtInCategory == BuiltInCategory.INVALID)
+        if (!CreationReply.TryCategory(categoryStr, out var builtInCategory))
         {
             warnings.Add($"Invalid or unrecognized category: '{categoryStr}'");
             return;
@@ -190,7 +166,7 @@ public class CreateLineBasedElementTool : ICortexTool
                         if (wall != null)
                             createdIds.Add(ToolHelpers.GetElementIdValue(wall.Id));
                         if (tx.Commit() != TransactionStatus.Committed)
-                            warnings.Add($"Revit rolled back the wall transaction: {TransactionFailureHandling.Describe(txFailures)}");
+                            throw new InvalidOperationException($"Revit rolled back the wall transaction: {TransactionFailureHandling.Describe(txFailures)}");
                     }
                     catch
                     {
@@ -264,7 +240,7 @@ public class CreateLineBasedElementTool : ICortexTool
                             createdIds.Add(ToolHelpers.GetElementIdValue(instance.Id));
                         }
                         if (tx2.Commit() != TransactionStatus.Committed)
-                            warnings.Add($"Revit rolled back the line-based element transaction: {TransactionFailureHandling.Describe(tx2Failures)}");
+                            throw new InvalidOperationException($"Revit rolled back the line-based element transaction: {TransactionFailureHandling.Describe(tx2Failures)}");
                     }
                     catch
                     {

@@ -711,8 +711,20 @@ again in a new blank project:
 - Open: one crop margin per elevation, measured from its height, also widens it sideways (380 mm used,
   270 mm on the reference's sides); titles are placed by Revit, not as on the reference.
 
+## Smaller host findings, fixed 2026-12-20 (903 tests R24/R26, R23 compiles; NOT installed, NOT seen in Revit)
+
+- create_line/point/surface_based_element: nothing made is a failure; some made = success false, outcome
+  partial, failedCount; an element Revit rolled back is no longer listed as created. "Walls" works as well
+  as OST_Walls. The reply has createdElementIds and warnings (no message). Descriptions name the real fields.
+  Effect: a partly failed create now fails its batch step or graph node.
+- Graph conflicts show lengths in mm and other quantities in the project's unit (stored values unchanged).
+- model_index: schedule templates are no longer reached by a change.
+- tag_elements: no null fields.
+- Still open: explain_visibility inView for a door with a hidden host (check what Revit draws first);
+  approval waits counted as tool time; a rolled-back atomic batch lists warnings and moves the revision.
+
 ## Next concrete step
 
-One Ctrl+Z after an apply (must remove one room's package only); then the smaller host findings
-(conflict units, create_point_based_element description, impact noise, nulls in replies), then the
-facade fin steps 30-32.
+One Ctrl+Z after an apply (must remove one room's package only). Then install this build and check the
+fixes above in a blank project (a create with a wrong category, a height conflict, impact on a door),
+then the facade fin steps 30-32.

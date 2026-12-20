@@ -129,7 +129,7 @@ public class TagElementsTool : ICortexTool
             return CortexResult<object>.Fail(CortexErrorCode.Unknown, $"tag_elements failed: {ex.Message}");
         }
 
-        return CortexResult<object>.Ok(new
+        return ToolHelpers.OkLean(new
         {
             // Some elements failed: the tags made are kept, but this is not a full success.
             success = failedCount > 0 ? false : (bool?)null,

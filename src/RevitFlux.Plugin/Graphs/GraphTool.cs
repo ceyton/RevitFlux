@@ -582,6 +582,9 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         if (proposal.Blocked != null) return Fail(proposal.Blocked);
         var off = new HashSet<string>(graph.Nodes.Where(n => muted.Contains(n.Id)).Select(n => n.Uid ?? n.Id));
         var plan = Reconciler.Plan(proposal, binding, modelKey, r => ReadMine(doc, r), (call, record) => Predict(doc, call, record, session), off);
+        plan.Display = (output, field, value) =>
+            output.Record?.Elements.ElementAtOrDefault(field.Element) is { } bound && doc.GetElement(bound.UniqueId) is Element e
+                ? ElementFields.Display(e, field.Field, value) : value;
         var answers = new List<string>();
         foreach (var answer in (input["resolve"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
         {

@@ -77,6 +77,27 @@ internal static class ElementFields
         return fields;
     }
 
+    /// <summary>A field's value for people: lengths in mm, other quantities in the project's unit.</summary>
+    public static JToken? Display(Element e, string field, JToken? value)
+    {
+        if (value is not { Type: JTokenType.Float or JTokenType.Integer } || !field.StartsWith(ParamPrefix, StringComparison.Ordinal)) return value;
+        try
+        {
+            var p = e.LookupParameter(field.Substring(ParamPrefix.Length));
+            if (p == null || p.StorageType != StorageType.Double) return value;
+            var spec = p.Definition.GetDataType();
+            if (!UnitUtils.IsMeasurableSpec(spec)) return value;
+            var unit = spec == SpecTypeId.Length ? UnitTypeId.Millimeters : p.GetUnitTypeId();
+            var shown = Math.Round(UnitUtils.ConvertFromInternalUnits(value.Value<double>(), unit), 3)
+                .ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return shown + " " + (unit == UnitTypeId.Millimeters ? "mm" : LabelUtils.GetLabelForUnit(unit).ToLowerInvariant());
+        }
+        catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException or ArgumentException)
+        {
+            return value;
+        }
+    }
+
     /// <summary>Writes one field; returns why it could not, or null. Must run in a transaction.</summary>
     public static string? Write(Element e, string field, JToken value)
     {

@@ -178,6 +178,9 @@ public sealed class ReconcilePlan
     public int BindingVersion { get; set; }
     public List<PlannedOutput> Outputs { get; } = new List<PlannedOutput>();
 
+    /// <summary>Turns a stored value into one to read (Revit keeps lengths in feet); null = as stored.</summary>
+    public Func<PlannedOutput, FieldChange, JToken?, JToken?>? Display { get; set; }
+
     public int Writes => Outputs.Count(o => o.Writes);
     public IEnumerable<PlannedOutput> Unresolved => Outputs.Where(o => o.Unresolved);
 
@@ -201,6 +204,9 @@ public sealed class ReconcilePlan
         return hits.Count > 0;
     }
 
+    private JToken? Shown(PlannedOutput output, FieldChange field, JToken? value) =>
+        Display == null ? value : Display(output, field, value);
+
     public JObject Summary(int take = 20)
     {
         var o = new JObject
@@ -223,7 +229,7 @@ public sealed class ReconcilePlan
                 var item = new JObject { ["key"] = u.Key, ["action"] = u.Action.ToString().ToLowerInvariant() };
                 var fields = u.Conflicts.Where(f => f.Choice == null).Select(f => new JObject
                 {
-                    ["field"] = f.Field, ["base"] = f.Base, ["mine"] = f.Mine, ["proposed"] = f.Proposed
+                    ["field"] = f.Field, ["base"] = Shown(u, f, f.Base), ["mine"] = Shown(u, f, f.Mine), ["proposed"] = Shown(u, f, f.Proposed)
                 }).ToList();
                 if (fields.Count > 0) item["fields"] = new JArray(fields);
                 else if (u.HasManualEdits) item["why"] = "edited by hand; " + (u.Action == OutputAction.Remove ? "removing" : "replacing") + " it loses the edits";

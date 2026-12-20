@@ -9,10 +9,10 @@ namespace RevitFlux.Server.Tools;
 [McpServerToolType]
 public static class CreationTools
 {
-    [McpServerTool(Name = "create_surface_based_element"), Description("Create surface-based elements (floors, ceilings). Pass a JSON array of creation specs: [{category, boundaryPoints:[{x,y,z}], typeName, levelId|levelName, ...}].")]
+    [McpServerTool(Name = "create_surface_based_element"), Description("Create floors, ceilings or roofs from straight boundary lines. Coordinates in mm. baseLevel is an elevation: the nearest level is used.")]
     public static async Task<string> CreateSurfaceBasedElement(
         RevitConnectionManager revit,
-        [Description("JSON array of creation specs: [{category, boundaryPoints, typeName, levelId|levelName, ...}]")] string specs,
+        [Description("JSON array of specs: [{category, boundary:{outerLoop:[{p0:{x,y,z}, p1:{x,y,z}}]}, typeId?, baseLevel?, baseOffset?}]")] string specs,
         CancellationToken ct = default)
     {
         var p = new JObject { ["data"] = JArray.Parse(specs) };
@@ -20,10 +20,10 @@ public static class CreationTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "create_line_based_element"), Description("Create line-based elements (walls, beams). Pass a JSON array of specs: [{category, locationLine:{p0:{x,y,z}, p1:{x,y,z}, pMid?:{x,y,z}}, typeId?, height?, baseLevel?, baseOffset?}]. Add pMid to make a curved (arc) wall/beam. Coordinates in mm.")]
+    [McpServerTool(Name = "create_line_based_element"), Description("Create line-based elements (walls, beams). Add pMid for a curved (arc) one. Coordinates in mm. baseLevel is an elevation: the nearest level is used.")]
     public static async Task<string> CreateLineBasedElement(
         RevitConnectionManager revit,
-        [Description("JSON array of specs: [{category, locationLine:{p0, p1, pMid?}, typeId?, height?, baseLevel?, baseOffset?}]")] string specs,
+        [Description("JSON array of specs: [{category, locationLine:{p0:{x,y,z}, p1, pMid?}, typeId?, height?, baseLevel?, baseOffset?}]")] string specs,
         CancellationToken ct = default)
     {
         var p = new JObject { ["data"] = JArray.Parse(specs) };
@@ -31,10 +31,10 @@ public static class CreationTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "create_point_based_element"), Description("Create point-based elements (columns, furniture). Pass a JSON array of creation specs: [{category, location:{x,y,z}, typeName, levelId|levelName, rotation?, ...}].")]
+    [McpServerTool(Name = "create_point_based_element"), Description("Create point-based elements (doors, windows, columns, furniture). Coordinates in mm, rotation in degrees. baseLevel is an elevation: the nearest level is used.")]
     public static async Task<string> CreatePointBasedElement(
         RevitConnectionManager revit,
-        [Description("JSON array of creation specs: [{category, location, typeName, levelId|levelName, rotation?, ...}]")] string specs,
+        [Description("JSON array of specs: [{typeId or category, locationPoint:{x,y,z}, baseLevel?, rotation?, hostWallId?, facingFlipped?}]")] string specs,
         CancellationToken ct = default)
     {
         var p = new JObject { ["data"] = JArray.Parse(specs) };

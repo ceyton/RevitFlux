@@ -93,7 +93,8 @@ public sealed class RevitIndexReader : IIndexReader
                 break;
             case ViewSchedule schedule:
                 Try(() => Edge(schedule.ViewTemplateId, Relation.UsesTemplate));
-                Try(() => Edge(schedule.Definition.CategoryId, Relation.Schedules));
+                // A schedule template lists nothing: a change of an element never reaches it.
+                if (!schedule.IsTemplate) Try(() => Edge(schedule.Definition.CategoryId, Relation.Schedules));
                 break;
             case View view:
                 Try(() => Edge(view.ViewTemplateId, Relation.UsesTemplate));
