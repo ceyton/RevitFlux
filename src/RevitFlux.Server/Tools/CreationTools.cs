@@ -110,10 +110,10 @@ public static class CreationTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "create_dimensions"), Description("Create dimension annotations in the active view. Pass a JSON array of dimension specs. Element mode: [{viewId, referenceIds:[...], linePoint:{x,y,z}, dimensionStyleId?}]. Point-to-point mode: [{viewId, startPoint:{x,y,z}, endPoint:{x,y,z}, linePoint?, dimensionStyleId?, coords?}]; mm, points are projected onto the view plane; coords \"view\" reads x,y as right/up from the view origin (sections, details).")]
+    [McpServerTool(Name = "create_dimensions"), Description("Create linear dimensions; replies with their values and the ones the view does not show. Each: {viewId?, elementIds:[2+] with linkInstanceId? (ids in that link), face? near|far|both|center|exterior|interior, direction? right|up; or elements:[{id, linkInstanceId?, face?}]; or startPoint+endPoint or points:[[x,y,z],...], coords?; linePoint?, dimensionStyleId?}. mm, projected onto the view plane; coords \"view\": x,y = right/up from the view origin.")]
     public static async Task<string> CreateDimensions(
         RevitConnectionManager revit,
-        [Description("JSON array of dimension specs. Element mode uses referenceIds; point-to-point uses startPoint+endPoint. Both accept dimensionStyleId")] string dimensions,
+        [Description("JSON array of dimensions")] string dimensions,
         CancellationToken ct = default)
     {
         var p = new JObject { ["dimensions"] = JArray.Parse(dimensions) };
