@@ -76,6 +76,7 @@ public class TransactionFailureHandlingSourceTests
     [InlineData("Sheets", "DuplicateSheetWithViewsTool.cs")]
     [InlineData("Sheets", "DuplicateSheetWithContentTool.cs")]
     [InlineData("Sheets", "AlignViewportsTool.cs")]
+    [InlineData("Sheets", "SheetLayoutTool.cs")]
     [InlineData("Views", "CreateViewTool.cs")]
     [InlineData("Views", "DatumExtentsTool.cs")]
     [InlineData("Views", "RenameViewsTool.cs")]

@@ -12,6 +12,7 @@ namespace RevitFlux.Tests.Server
     {
         [Theory]
         [InlineData(typeof(ViewTools), "view_crop", new[] { "action", "viewId", "right", "up", "farClip", "lineStart", "lineEnd" })]
+        [InlineData(typeof(ViewTools), "sheet_layout", new[] { "action", "sheetId", "edits" })]
         [InlineData(typeof(ViewTools), "export_view_image", new[] { "viewId", "pixelSize", "format", "folder", "right", "up" })]
         [InlineData(typeof(ViewTools), "view_graphics", new[] { "action", "viewId", "categories", "filterId", "overrides" })]
         [InlineData(typeof(ViewTools), "manage_view_templates", new[] { "action", "templateId", "viewId", "targetViewType" })]

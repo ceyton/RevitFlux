@@ -92,6 +92,7 @@ public static class PreviewPolicy
             ["operate_element"] = Set("select", "selectionbox"),
             ["edit_tags"] = Set("get"),
             ["datum_extents"] = Set("get"),
+            ["sheet_layout"] = Set("get"),
             ["graph"] = Set("history", "get", "list", "show"),
             // Only apply changes the model; the rest read it or keep rules on this computer.
             ["drawing_package"] = Set("learn", "rules", "list", "lock", "unlock", "approve", "protect", "unprotect", "plan", "review", "delete"),
@@ -107,6 +108,7 @@ public static class PreviewPolicy
             ["families"] = "types",
             ["edit_tags"] = "get",
             ["datum_extents"] = "get",
+            ["sheet_layout"] = "get",
             ["manage_project_parameters"] = "list",
             ["drawing_package"] = "plan",
             ["facade_fins"] = "study",

@@ -264,13 +264,13 @@ public static class ViewTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "place_viewport"), Description("Place a view on a sheet as a viewport, with optional rotation and viewport type.")]
+    [McpServerTool(Name = "place_viewport"), Description("Place a view or a schedule on a sheet, with optional rotation and viewport type. Move it later with sheet_layout.")]
     public static async Task<string> PlaceViewport(
         RevitConnectionManager revit,
         [Description("Sheet element ID")] long sheetId,
-        [Description("View element ID to place")] long viewId,
-        [Description("X coordinate for viewport center, in mm")] double? positionX = null,
-        [Description("Y coordinate for viewport center, in mm")] double? positionY = null,
+        [Description("View or schedule id to place")] long viewId,
+        [Description("X of the center, paper mm")] double? positionX = null,
+        [Description("Y of the center, paper mm")] double? positionY = null,
         [Description("Rotation: none | clockwise | counterclockwise. Default: none")] string? rotation = null,
         [Description("Viewport type (ElementType) id to apply")] long? viewportTypeId = null,
         CancellationToken ct = default)
@@ -354,6 +354,22 @@ public static class ViewTools
     }
 
     // ── Viewport & View Template tools ──────────────────────────────────
+
+    [McpServerTool(Name = "sheet_layout"), Description("Layout of a sheet in paper mm. get: viewports, schedules and text with box, center, type, rotation, title; what overlaps; what leaves the title block. set: change them, same report after. A viewport's box is its crop region, without level heads and marks outside it.")]
+    public static async Task<string> SheetLayout(
+        RevitConnectionManager revit,
+        [Description("get | set. Default get")] string? action = null,
+        [Description("Sheet id; default the active sheet")] long? sheetId = null,
+        [Description("set: JSON array [{id, center:[x,y] or topLeft:[x,y], typeId?, rotation? (none|clockwise|counterclockwise), titleOffset:[x,y]? (from the viewport's lower left corner), titleLine? (length)}]")] string? edits = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject();
+        if (action != null) p["action"] = action;
+        if (sheetId != null) p["sheetId"] = sheetId;
+        if (edits != null) p["edits"] = JArray.Parse(edits);
+        var result = await revit.ExecuteAsync("sheet_layout", p, ct);
+        return result.ToLean();
+    }
 
     [McpServerTool(Name = "align_viewports"), Description("Align viewports across sheets. 'placement' matches box centers; 'model' matches the box outline min-corner so equal-scale views of the same region line up.")]
     public static async Task<string> AlignViewports(
