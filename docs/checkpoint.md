@@ -799,6 +799,41 @@ Fixed after that run; tests pass on R24/R26, R23 compiles; NOT installed, NOT se
   reload_linked_file_from too reports a failed load. The confirmation says the undo history is cleared.
 - manage_links reload_from checks the path as the other link tools do.
 
+## Sheet production fixes, 2026-12-20 (built and tested, NOT installed, NOT host-verified)
+
+From the issue log of a day of drawing sheets over linked models. Unit tests cover the host-free rules only;
+everything that touches Revit still needs the steps below.
+
+| Tool | Change |
+|---|---|
+| get_current_view_elements | Returns the asked `fields` only, names unknown ones (`unknownFields`); full circles and ellipses no longer fail the call; more category names work |
+| get_element_parameters | `parameterNames` filter with `notFound`; values with their unit; no repeated parameters |
+| send_code_to_revit | Errors name the exception, its cause and the line; scripts may read and write the image export folder |
+| tag_elements | `linkInstanceId` (also rooms in a link), `placements` per element, reports blank tags and tags Revit moved |
+| edit_tags (new, hidden) | get / set existing tags: head, leader, elbow; reports overlaps |
+| create_dimensions | `elementIds` is read as documented (`referenceIds` still works), elements in a link, `face`, `direction`, chains with `points`; replies with values and `notVisible` with reasons |
+| datum_extents (new, hidden) | get / set / copy the 2D length and heads of grids and levels in one view |
+| sheet_layout (new, hidden) | get / set viewports, titles, schedules and text on a sheet; reports overlaps and what leaves the title block |
+| place_viewport | Also places schedules |
+
+Behaviour changes: create_dimensions and tag_elements answer `success: false, outcome: partial` when some items
+failed, so a batch step or graph node with a partly failed call now fails.
+
+Host steps (blank unsaved project, Revit 2024 and 2026; a second small test model is needed as the link):
+
+40. View with a full-circle detail line: get_current_view_elements lists it; `fields` limits the columns.
+41. A script that throws: the reply names the exception and the line. A script reads an exported image.
+42. Link with walls, a door and a room: tag_elements with `linkInstanceId`; the tags show text. edit_tags get, then
+    set head and elbow; a tag without leader keeps its size in the report.
+43. create_dimensions: two parallel walls of different length (square to the walls, right value); the same two in
+    the link; host wall to linked wall; a door with face center; three points as a chain; a point outside the crop and
+    a hidden Dimensions category both appear in `notVisible`. Note which form of link reference Revit accepted: the
+    converted form is a known workaround, not yet proven here.
+44. datum_extents: margin, stub top, bubbles left for levels, reset, copy to a parallel plan; a grid drawn in the
+    other direction; a grid that was already 2D. The 3D extents in another view stay as they were.
+45. sheet_layout get on a sheet with two viewports, a schedule and text; set center, topLeft, titleOffset, titleLine,
+    rotation; boxes match the sheet. place_viewport with a schedule: centred on the point.
+
 ## Next concrete step
 
 Install, then in a blank project (or the saved fin-test.rvt, which is a test file): link fin-structure.rvt (grid C only),

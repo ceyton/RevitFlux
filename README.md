@@ -13,7 +13,7 @@ document it with dedicated tools, while you stay in control of what runs.
 
 ## Why RevitFlux
 
-- **Lean on tokens.** Only 26 core tools are listed to the assistant; the other 120+ are found with `find_tools` and run
+- **Lean on tokens.** Only 26 core tools are listed to the assistant; the other 140+ are found with `find_tools` and run
   with `run_tool`. Results come back as compact tables. Large results are saved to a file, and the reply holds a preview.
 - **Dedicated tools.** Geometry, views, crops, tags, dimensions, sketches, families, schedules, graphics overrides and
   more each have their own tool, so the assistant rarely needs to write code.
