@@ -147,4 +147,37 @@ public class ToolRequestQueueTests
         q.Drain();
         Assert.False(q.Detach(a));
     }
+
+    private CortexResult<object> AnswerAfterTimeout(bool? answer, bool critical = false)
+    {
+        var q = new ToolRequestQueue();
+        ToolRequest? request = null;
+        _session.ConfirmAction = (_, _, _) => { Assert.True(_session.AwaitingAnswer); q.Cancel(request!); return answer; };
+        _session.CriticalConfirmAction = _session.ConfirmAction;
+        request = q.Enqueue(new Tool("add_link", s => s.RequestConfirmation("add", 1, critical: critical)
+            ? Ok("changed")
+            : CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user")), new JObject(), _session);
+        q.Drain();
+        Assert.False(_session.AwaitingAnswer);
+        return request.Result!;
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(null, false)] // the rest of the batch
+    [InlineData(true, true)]
+    public void LateApproval_IsNotUsed_AndNotCalledACancel(bool? answer, bool critical)
+    {
+        var result = AnswerAfterTimeout(answer, critical);
+        Assert.False(result.Success);
+        Assert.Equal(CortexErrorCode.Timeout, result.Error!.Code);
+        Assert.Contains("not made", result.Error.Message);
+        Assert.Contains("waitSeconds", result.Error.Suggestion);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LateCancel_StaysACancel(bool critical) =>
+        Assert.Equal(CortexErrorCode.Cancelled, AnswerAfterTimeout(false, critical).Error!.Code);
 }

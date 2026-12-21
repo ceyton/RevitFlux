@@ -1,6 +1,7 @@
 using System;
 using Autodesk.Revit.DB;
 using RevitFlux.Core.Results;
+using RevitFlux.Core.Session;
 
 namespace RevitFlux.Tools.LinkedFiles;
 
@@ -12,14 +13,20 @@ internal static class LinkLoading
 {
     public const string UndoNote = "Revit clears the undo history: this and earlier changes cannot be undone.";
 
-    /// <summary>Runs a load with no transaction open; null when the link is loaded, else what to reply.</summary>
-    public static CortexResult<object>? Load(Document doc, Func<LinkLoadResult> load)
+    /// <summary>The path as the user knows it; "" when Revit has none to give.</summary>
+    public static string PathOf(RevitLinkType? type)
     {
-        var open = Blocked(doc);
-        return open ?? Problem(load());
+        try
+        {
+            var path = type?.GetExternalFileReference()?.GetAbsolutePath();
+            return path == null ? "" : ModelPathUtils.ConvertModelPathToUserVisiblePath(path);
+        }
+        catch { return ""; }
     }
 
-    public static CortexResult<object>? Blocked(Document doc) => doc.IsModifiable
+    /// <summary>Checked before asking the user. A batch or graph holds a transaction group open,
+    /// which IsModifiable does not show.</summary>
+    public static CortexResult<object>? Blocked(Document doc, CortexSession session) => doc.IsModifiable || session.InBatch
         ? CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
             "Revit loads and unloads links only while no change is open in the model: nothing was done.",
             suggestion: "Call it on its own, not inside batch_execute or a graph.")

@@ -96,6 +96,10 @@ public class RevitThreadDispatcher
                     $"Tool '{tool.Name}' did NOT run: Revit did not become available within {timeoutMs / 1000}s. {Blocker()}",
                     suggestion: "The request was withdrawn, so retrying is safe once Revit is idle.");
             default:
+                if (session.AwaitingAnswer)
+                    return CortexResult<object>.Fail(CortexErrorCode.Timeout,
+                        $"Tool '{tool.Name}' waited {timeoutMs / 1000}s for the user's approval in Revit (job {request.Id}). An approval given now is not used.",
+                        suggestion: "Ask the user to close that dialog, then call again with waitSeconds (run_tool): the approval may then take as long as it needs.");
                 return CortexResult<object>.Fail(CortexErrorCode.Timeout,
                     $"Tool '{tool.Name}' started but did not finish within {timeoutMs / 1000}s. It keeps running as job {request.Id}.",
                     suggestion: $"Call run_tool get_job_result {{\"jobId\":\"{request.Id}\"}} for its result before retrying. " +

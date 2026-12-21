@@ -137,7 +137,7 @@ public class CortexRouter
         if (Core.Execution.ActionContract.Blocked(toolName, input, origin) is { } blocked) return blocked;
         if (!_tools.TryGetValue(toolName, out tool)) return "unknown tool";
         if (_disabledTools.Contains(toolName)) return "tool is disabled in Settings";
-        if (tool.IsDynamic && !_session.Capabilities.IsToolEnabled(toolName)) return "not available for this document";
+        if (tool.IsDynamic && !_session.Capabilities.IsToolEnabled(toolName) && !RefreshCapabilities(toolName)) return "not available for this document";
         if (_readOnlyMode && !IsToolReadOnly(toolName)) return "blocked in read-only mode";
         return PreviewPolicy.Normalize(toolName, input, IsToolReadOnly(toolName)).Error;
     }
@@ -292,11 +292,6 @@ public class CortexRouter
                 "No document open in Revit",
                 suggestion: "Open a Revit document before using this tool");
 
-        if (tool.IsDynamic && !_session.Capabilities.IsToolEnabled(toolName))
-            return CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
-                $"Tool '{toolName}' is not available for this document",
-                suggestion: "This tool requires specific document features (e.g., worksets, phases)");
-
         // Read-only mode: block write tools
         if (_readOnlyMode && !IsToolReadOnly(toolName))
             return CortexResult<object>.Fail(CortexErrorCode.PermissionDenied,
@@ -348,7 +343,7 @@ public class CortexRouter
             if (_dispatcher != null && !onUiThread)
             {
                 var timeoutSeconds = (tool as ICommandTimeoutTool)?.CommandTimeoutSeconds ?? 120;
-                result = _dispatcher.Execute(tool, input, _session, timeoutSeconds * 1000, waitMs);
+                result = _dispatcher.Execute(Gated(tool), input, _session, timeoutSeconds * 1000, waitMs);
             }
             else if (onUiThread && !IsToolReadOnly(toolName))
             {
@@ -361,7 +356,7 @@ public class CortexRouter
             }
             else
             {
-                result = tool.Execute(input, _session);
+                result = Gated(tool).Execute(input, _session);
             }
         }
         finally
@@ -569,6 +564,41 @@ public class CortexRouter
         // SetDispatcher is called from OnStartup on the Revit UI thread, so
         // capturing here gives us the right id to compare against in Route.
         _uiThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+    }
+
+    /// <summary>
+    /// The model can gain a link, worksets or rooms while it is open, after its features were read.
+    /// Reads them again; call on the Revit thread. True when the tool is available now.
+    /// </summary>
+    private bool RefreshCapabilities(string toolName)
+    {
+        var document = _session.Store.Get<object>("activeDocument");
+        if (document == null) return false;
+        var caps = new DocumentCapabilities();
+        _analyzer.Analyze(document, caps);
+        _session.UpdateCapabilities(caps);
+        return caps.IsToolEnabled(toolName);
+    }
+
+    /// <summary>A tool the model did not support when last read is checked again as it runs, on the Revit thread.</summary>
+    private ICortexTool Gated(ICortexTool tool) =>
+        tool.IsDynamic && !_session.Capabilities.IsToolEnabled(tool.Name) ? new GatedTool(this, tool) : tool;
+
+    private sealed class GatedTool : ICortexTool
+    {
+        private readonly CortexRouter _router;
+        private readonly ICortexTool _tool;
+        public GatedTool(CortexRouter router, ICortexTool tool) { _router = router; _tool = tool; }
+        public string Name => _tool.Name;
+        public string Category => _tool.Category;
+        public bool RequiresDocument => _tool.RequiresDocument;
+        public bool IsDynamic => _tool.IsDynamic;
+        public string Description => _tool.Description;
+        public CortexResult<object> Execute(JObject input, CortexSession session) => _router.RefreshCapabilities(Name)
+            ? _tool.Execute(input, session)
+            : CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
+                $"Tool '{Name}' is not available for this document",
+                suggestion: "The model lacks what this tool works on (e.g. linked models, worksets, phases)");
     }
 
     public void OnDocumentChanged(object document, string? locale = null)

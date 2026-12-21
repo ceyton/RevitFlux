@@ -298,6 +298,9 @@ public sealed class CallReport
     /// <summary>The model the call worked on, so the panel can tell whether its ids still apply.</summary>
     public string? Document { get; set; }
 
+    /// <summary>A confirmation was allowed, or due, only after the caller stopped waiting.</summary>
+    public bool AnswerTooLate { get; set; }
+
     private readonly List<string> _approvals = new List<string>();
 
     /// <summary>Records how a confirmation was answered. Shown in the status panel only, never in the reply.</summary>

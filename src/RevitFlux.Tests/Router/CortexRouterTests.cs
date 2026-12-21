@@ -156,4 +156,34 @@ public class CortexRouterTests
         Assert.True(result.Success);
         Assert.True(session.AutoMode); // must survive the tool call
     }
+
+    [Fact]
+    public void DynamicTool_WorksOnceTheOpenModelGainsWhatItNeeds()
+    {
+        // A first link (or worksets) added while the model is open: no reopening needed.
+        var analyzer = new FakeAnalyzer();
+        var router = CreateRouter(out var session, analyzer);
+        router.RegisterTool(new FakeTool { Name = "get_worksets", IsDynamic = true });
+        router.OnDocumentChanged(new object());
+        session.AutoMode = true;
+        Assert.Contains("not available", router.Route("get_worksets", new JObject()).Error!.Message);
+        Assert.False(router.RunInline("get_worksets", new JObject(), RevitFlux.Core.Execution.ActionOrigin.Batch).Success);
+
+        analyzer.HasWorksets = true;
+
+        Assert.True(router.Route("get_worksets", new JObject()).Success);
+        Assert.Contains("get_worksets", router.GetAvailableToolNames());
+        Assert.True(session.AutoMode); // the same model: the session goes on
+    }
+
+    [Fact]
+    public void DynamicTool_InABatch_IsCheckedAgainToo()
+    {
+        var analyzer = new FakeAnalyzer();
+        var router = CreateRouter(out _, analyzer);
+        router.RegisterTool(new FakeTool { Name = "get_worksets", IsDynamic = true });
+        router.OnDocumentChanged(new object());
+        analyzer.HasWorksets = true;
+        Assert.True(router.RunInline("get_worksets", new JObject(), RevitFlux.Core.Execution.ActionOrigin.Batch).Success);
+    }
 }
