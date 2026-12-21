@@ -799,6 +799,14 @@ Fixed after that run; tests pass on R24/R26, R23 compiles; NOT installed, NOT se
   reload_linked_file_from too reports a failed load. The confirmation says the undo history is cleared.
 - manage_links reload_from checks the path as the other link tools do.
 
+## Revit 2024 short check 2026-12-20 (94ca7f6, blank unsaved Project1): passed
+
+First run of 0.3.0 in Revit 2024 (net48, over the pipe's owner-only access rule): walls, doors, a refused wrong
+category, a parameter, delete preview and delete, move; door tags from an example (3 made, nothing twice);
+create_family box; 19 fins within 1 mm in place and size, apply again = nothing to change; no model warnings.
+Not run there: drawing packages, graphs and canvas, monitors, corrections, saving, links, large or workshared models.
+Status panel: it reopens where it was last dragged even when Revit is on another monitor (the owner could not find it).
+
 ## Sheet production fixes, 2026-12-20 (host results for Revit 2024 below)
 
 From the issue log of a day of drawing sheets over linked models. Unit tests cover the host-free rules only;
