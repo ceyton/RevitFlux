@@ -24,6 +24,7 @@ public static class FirstSave
         var from = ProjectIdentityRegistry.SessionKey(documentToken);
         new FacadeStore(In("facades")).MoveModel(from, key);
         new PackageStore(In("packages")).MoveModel(from, key);
+        new UnitStore(In("packages")).MoveModel(from, key);
         new IssueStore(In("monitors")).MoveModel(from, key);
     }
 }

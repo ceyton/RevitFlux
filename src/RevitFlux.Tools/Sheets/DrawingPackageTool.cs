@@ -568,7 +568,7 @@ public class DrawingPackageTool : ICortexTool
         return null;
     }
 
-    private static ViewSheet? FindSheet(Document doc, JToken? token)
+    internal static ViewSheet? FindSheet(Document doc, JToken? token)
     {
         if (token == null) return null;
         var text = token.ToString();

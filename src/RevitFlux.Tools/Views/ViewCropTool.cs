@@ -135,7 +135,7 @@ public class ViewCropTool : ICortexTool
     /// Turns a plan so that its right direction points <paramref name="degrees"/> counterclockwise from
     /// the model's X axis. The view follows its crop region element, turned around the crop's centre.
     /// </summary>
-    private static string? Rotate(Document doc, View view, double degrees)
+    internal static string? Rotate(Document doc, View view, double degrees)
     {
         if (view is not ViewPlan) return "rotation works on plans only; turn a section with lineStart and lineEnd";
         var a = degrees * Math.PI / 180;

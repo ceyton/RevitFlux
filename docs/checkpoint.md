@@ -890,6 +890,59 @@ Found, fixed and verified in Revit 2024 the same day:
 - Scripts: a name that was not found made the compiler read all loaded assemblies: 44 s the first time, 4 s after. Now
   only assemblies whose name matches the missing one are added, so a typo costs nothing (0.3 s).
 
+## Unit packages, 2026-12-21 (host results for Revit 2024 below)
+
+Steps 1 to 3 of docs/unit-packages.md: hidden tool `unit_package`.
+
+- Core/Packages: `Units` (outline, front, frame; `ViewRule` keeps a view as distances from the unit's edges, also for
+  mirrored and turned units), `UnitSets` (kinds, approval by digest, `UnitStore`: `<name>.unitset.json` and
+  `units-<model>.json` in ~/.revitflux/packages, both follow a first save), `UnitPlanner` (ready, needsALook, blocked,
+  made, changed; check list), `UnitMap` (svg).
+- Tools/Sheets: `UnitReader`, `UnitMaker` (one transaction group per unit; each view is read back, 2 mm), `UnitPackageTool`.
+- Plans are duplicated on the same level, made new on another one. Sections and elevations are always made new and get the
+  sample's settings through a temporary view template.
+- An update replaces the views of a sheet. A sheet counts as edited when its contents, or the version of a view made for
+  it, differ from how it was left.
+- Not made, on the check list: tags, dimensions, everything drawn in a view, details, 3D views, view filters on the
+  unit's number (named, not remade).
+
+Host steps, in a blank project with a linked building:
+
+52. set with rooms of the link: outline, number, level; front by name and by degrees; units gives a map with the fronts right.
+53. learn three sheets (plan and legend; section and elevation; schedule on the number and a note with the number). The kinds
+    are right; change one; approve asks in Revit; a change afterwards needs a new approval.
+54. plan and apply for a unit turned 35 degrees, a mirrored one and a larger one: views show the unit, titles, detail numbers,
+    schedule filter and note are the unit's. Check the elevation's place first: where Revit puts its origin is an assumption.
+55. The same apply again changes nothing. Undo removes one unit; plan then says ready again.
+56. Right after apply, save and regenerate, review reports no sheet as edited (is VersionGuid stable?). Move a viewport,
+    or hide an element in a view: that sheet is edited.
+57. Change a room in the link and reload: review says changed; apply updates only sheets nobody edited, and leaves no
+    elevation marker behind.
+58. A unit on another level; a sample view with a scope box; a sample with a shaped crop.
+59. Workshared model with a second user: apply refuses a view the other one owns and names them.
+
+### Host results, 2026-12-21 (Revit 2024, f6f1ed6, blank project with a linked building of four shops)
+
+Passed: units from linked rooms, map, a refused id; kinds; approval in Revit; a turned, a mirrored and a larger unit, a unit on
+another level and an L-shaped one with a shaped crop, all checked on exported sheets; elevations within 2 mm; second
+apply changes nothing; a moved viewport and a hidden element are seen as edits, no false ones; updates of three units
+leave the two edited sheets alone and leave no elevation marker behind. Three units take about 4 s.
+
+Found and fixed (983b0d9, seen working in the second run): titles were measured from a box that grows with marks, so they sat elsewhere than on
+the sample; "- <number>", added only to free a view name, was in the title; the sample was listed as blocked; an outline
+given again dropped the unit's name; nothing told that a unit without a name leaves a gap in names.
+
+Second run the same day (545f56d = this branch with main's link and approval fixes, new blank project), passed: titles sit as on the sample;
+link tools right after the first link, unload and reload; a shop made wider in the link is found and only its two
+sheets updated; an unloaded link blocks its units; one undo takes back an update; a unit made in a workshared (unsaved, one user) model.
+
+Known gap: after undoing an update the record still describes the newer sheets, so the restored ones count as edited
+by hand and are not updated again. Nothing is overwritten. Way out: delete that unit's sheets and apply again.
+Idea: keep the record from before the last update and use it when the sheets match it.
+
+Not tried yet: a sheet owned by somebody else, edits after a save, scope boxes, view filters, split schedules, area
+plans, other Revit versions.
+
 ## Next concrete step
 
 Install, then in a blank project (or the saved fin-test.rvt, which is a test file): link fin-structure.rvt (grid C only),
