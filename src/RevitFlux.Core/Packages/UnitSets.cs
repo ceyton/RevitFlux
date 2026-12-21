@@ -196,7 +196,7 @@ public sealed class UnitStore
         return AtomicFile.Rekey<UnitBook>(BookPath(from), BookPath(to), b => b.Model = to);
     }
 
-    internal static string Hash(string text)
+    public static string Hash(string text)
     {
         using var sha = SHA256.Create();
         return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(text)).Take(8).Select(b => b.ToString("x2")));

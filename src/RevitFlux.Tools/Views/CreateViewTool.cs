@@ -186,7 +186,7 @@ public class CreateViewTool : ICortexTool
     /// A section by its line (start is the left side of the drawing), or by origin, direction and
     /// width. zRange gives bottom and top as model heights; without it the origin is the middle.
     /// </summary>
-    private static ViewSection? CreateSectionView(Document doc, JObject input)
+    internal static ViewSection? CreateSectionView(Document doc, JObject input)
     {
         var vft = Type(doc, input, ViewFamily.Section);
         if (vft == null) return null;
@@ -229,7 +229,7 @@ public class CreateViewTool : ICortexTool
     }
 
     /// <summary>An elevation from a point, looking in a direction or square at a wall.</summary>
-    private static ViewSection? CreateElevationView(Document doc, JObject input)
+    internal static ViewSection? CreateElevationView(Document doc, JObject input)
     {
         var vft = Type(doc, input, ViewFamily.Elevation);
         if (vft == null) return null;
@@ -237,8 +237,8 @@ public class CreateViewTool : ICortexTool
         var origin = Origin(input);
         var aim = Aim(doc, input, origin) ?? throw new InvalidOperationException("direction must be north, south, east, west or [x, y]");
 
-        // The marker is placed in a plan: the one open, else the one of the level the point stands on.
-        var ownerPlan = doc.ActiveView is ViewPlan { IsTemplate: false } open ? open
+        // The marker is placed in a plan: the one named, the one open, else the one of the level the point stands on.
+        var ownerPlan = Spec.Get(doc, input["planId"]) is ViewPlan named ? named : doc.ActiveView is ViewPlan { IsTemplate: false } open ? open
             : new FilteredElementCollector(doc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>().Where(v => !v.IsTemplate && v.GenLevel != null)
                 .OrderBy(v => v.GenLevel.ProjectElevation <= origin.Z + 1e-6 ? origin.Z - v.GenLevel.ProjectElevation : double.MaxValue).FirstOrDefault();
         if (ownerPlan == null) throw new InvalidOperationException("an elevation needs a plan view to stand in, and there is none");

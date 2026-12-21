@@ -1,6 +1,7 @@
-# Unit packages: design proposal
+# Unit packages
 
-Status: proposal, nothing built. For drawing sets of several sheets per tenant unit, repeated over many
+Status: decisions accepted 2026-12-21; steps 1 to 3 are the hidden tool `unit_package`. Tags and
+dimensions (steps 4 and 5) wait until it was used on a real second unit; until then the check list names them. For drawing sets of several sheets per tenant unit, repeated over many
 units, with the architecture in linked models.
 
 ## Why drawing_package does not fit
@@ -60,13 +61,13 @@ This is the least certain part. It should come last and be judged on a real seco
 
 Each step is useful alone, and scripts can fill the gap until the next one.
 
-## Decisions for the user
+## Decisions (accepted by the user, 2026-12-21)
 
-1. **Where do units come from?** Proposed: rooms or areas in the linked architecture when their numbers can be
+1. **Where do units come from?** Rooms or areas in the linked architecture when their numbers can be
    trusted, else outlines drawn once in this model.
-2. **One sample or several?** Proposed: one per unit type (corner, middle, large), chosen by hand per unit.
-3. **When a unit changes later?** Proposed: `review` reports it, and only sheets nobody edited by hand are updated.
-4. **Workshared models:** Proposed: apply refuses when a sheet or view is owned by someone else; the user syncs.
+2. **One sample or several?** One per unit type (corner, middle, large), chosen by hand per unit.
+3. **When a unit changes later?** `review` reports it, and only sheets nobody edited by hand are updated.
+4. **Workshared models:** apply refuses when a sheet or view is owned by someone else; the user syncs.
 
 ## What would show it works
 

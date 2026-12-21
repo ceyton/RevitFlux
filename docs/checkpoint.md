@@ -890,6 +890,37 @@ Found, fixed and verified in Revit 2024 the same day:
 - Scripts: a name that was not found made the compiler read all loaded assemblies: 44 s the first time, 4 s after. Now
   only assemblies whose name matches the missing one are added, so a typo costs nothing (0.3 s).
 
+## Unit packages, 2026-12-21 (built and tested without Revit, not host-verified)
+
+Steps 1 to 3 of docs/unit-packages.md: hidden tool `unit_package`.
+
+- Core/Packages: `Units` (outline, front, frame; `ViewRule` keeps a view as distances from the unit's edges, also for
+  mirrored and turned units), `UnitSets` (kinds, approval by digest, `UnitStore`: `<name>.unitset.json` and
+  `units-<model>.json` in ~/.revitflux/packages, both follow a first save), `UnitPlanner` (ready, needsALook, blocked,
+  made, changed; check list), `UnitMap` (svg).
+- Tools/Sheets: `UnitReader`, `UnitMaker` (one transaction group per unit; each view is read back, 2 mm), `UnitPackageTool`.
+- Plans are duplicated on the same level, made new on another one. Sections and elevations are always made new and get the
+  sample's settings through a temporary view template.
+- An update replaces the views of a sheet. A sheet counts as edited when its contents, or the version of a view made for
+  it, differ from how it was left.
+- Not made, on the check list: tags, dimensions, everything drawn in a view, details, 3D views, view filters on the
+  unit's number (named, not remade).
+
+Host steps, in a blank project with a linked building:
+
+52. set with rooms of the link: outline, number, level; front by name and by degrees; units gives a map with the fronts right.
+53. learn three sheets (plan and legend; section and elevation; schedule on the number and a note with the number). The kinds
+    are right; change one; approve asks in Revit; a change afterwards needs a new approval.
+54. plan and apply for a unit turned 35 degrees, a mirrored one and a larger one: views show the unit, titles, detail numbers,
+    schedule filter and note are the unit's. Check the elevation's place first: where Revit puts its origin is an assumption.
+55. The same apply again changes nothing. Undo removes one unit; plan then says ready again.
+56. Right after apply, save and regenerate, review reports no sheet as edited (is VersionGuid stable?). Move a viewport,
+    or hide an element in a view: that sheet is edited.
+57. Change a room in the link and reload: review says changed; apply updates only sheets nobody edited, and leaves no
+    elevation marker behind.
+58. A unit on another level; a sample view with a scope box; a sample with a shaped crop.
+59. Workshared model with a second user: apply refuses a view the other one owns and names them.
+
 ## Next concrete step
 
 Install, then in a blank project (or the saved fin-test.rvt, which is a test file): link fin-structure.rvt (grid C only),

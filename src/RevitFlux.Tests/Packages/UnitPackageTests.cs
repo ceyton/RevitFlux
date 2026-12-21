@@ -309,7 +309,7 @@ public class UnitPackageTests
             var store = new UnitStore(folder);
             store.Save(Set());
             var set = store.Load("Middle")!;
-            Assert.Equal(set.Sample.Outline[2].X, 6000);
+            Assert.Equal(6000, set.Sample.Outline[2].X);
             Assert.False(set.IsApproved);
             set.Approved = set.Digest();
             store.Save(set);
