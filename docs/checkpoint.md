@@ -799,7 +799,7 @@ Fixed after that run; tests pass on R24/R26, R23 compiles; NOT installed, NOT se
   reload_linked_file_from too reports a failed load. The confirmation says the undo history is cleared.
 - manage_links reload_from checks the path as the other link tools do.
 
-## Sheet production fixes, 2026-12-20 (built and tested, NOT installed, NOT host-verified)
+## Sheet production fixes, 2026-12-20 (host results for Revit 2024 below)
 
 From the issue log of a day of drawing sheets over linked models. Unit tests cover the host-free rules only;
 everything that touches Revit still needs the steps below.
@@ -834,7 +834,7 @@ Host steps (blank unsaved project, Revit 2024 and 2026; a second small test mode
 45. sheet_layout get on a sheet with two viewports, a schedule and text; set center, topLeft, titleOffset, titleLine,
     rotation; boxes match the sheet. place_viewport with a schedule: centred on the point.
 
-### Second part, 2026-12-21 (built and tested, NOT installed, NOT host-verified)
+### Second part, 2026-12-21 (host results for Revit 2024 below)
 
 | Tool | Change |
 |---|---|
@@ -872,7 +872,7 @@ annotationCrop; create_view by a line, north, [1,1] and at a linked wall; hide w
 center, topLeft, titleOffset, titleLine, rotation, schedule; export of several sheets twice with the same names;
 sheet_compare areas in the right place on paper. Small scripts take 0.3 to 0.4 s (about 4 s before).
 
-Found and fixed after, NOT host-verified yet:
+Found, fixed and verified in Revit 2024 the same day:
 
 - view_crop `rotation` found no crop region on plans: it is an element without a category that names the view in ID_PARAM.
 - create_dimensions `notVisible` blamed grids and links ("has no model geometry"), which are drawn all the same.
@@ -880,7 +880,7 @@ Found and fixed after, NOT host-verified yet:
 - sheet_compare called every sheet changed because of the printed date and time: a place that changed on nearly every
   sheet of one size (three or more) is now told once in `onNearlyEverySheet`. With one or two sheets it still counts.
 - Scripts: a name that was not found made the compiler read all loaded assemblies: 44 s the first time, 4 s after. Now
-  only assemblies whose name matches the missing one are added, so a typo costs nothing.
+  only assemblies whose name matches the missing one are added, so a typo costs nothing (0.3 s).
 
 ## Next concrete step
 
