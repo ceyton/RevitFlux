@@ -890,7 +890,7 @@ Found, fixed and verified in Revit 2024 the same day:
 - Scripts: a name that was not found made the compiler read all loaded assemblies: 44 s the first time, 4 s after. Now
   only assemblies whose name matches the missing one are added, so a typo costs nothing (0.3 s).
 
-## Unit packages, 2026-12-21 (built and tested without Revit, not host-verified)
+## Unit packages, 2026-12-21 (host results for Revit 2024 below)
 
 Steps 1 to 3 of docs/unit-packages.md: hidden tool `unit_package`.
 
@@ -920,6 +920,20 @@ Host steps, in a blank project with a linked building:
     elevation marker behind.
 58. A unit on another level; a sample view with a scope box; a sample with a shaped crop.
 59. Workshared model with a second user: apply refuses a view the other one owns and names them.
+
+### Host results, 2026-12-21 (Revit 2024, f6f1ed6, blank project with a linked building of four shops)
+
+Passed: units from linked rooms, map, a refused id; kinds; approval in Revit; a turned, a mirrored and a larger unit, a unit on
+another level and an L-shaped one with a shaped crop, all checked on exported sheets; elevations within 2 mm; second
+apply changes nothing; a moved viewport and a hidden element are seen as edits, no false ones; updates of three units
+leave the two edited sheets alone and leave no elevation marker behind. Three units take about 4 s.
+
+Found and fixed (983b0d9, not yet seen in Revit): titles were measured from a box that grows with marks, so they sat elsewhere than on
+the sample; "- <number>", added only to free a view name, was in the title; the sample was listed as blocked; an outline
+given again dropped the unit's name; nothing told that a unit without a name leaves a gap in names.
+
+Not tried yet: undo, edits after a save, a changed room in a reloaded link, scope boxes, workshared models, view
+filters, split schedules, area plans, other Revit versions.
 
 ## Next concrete step
 
