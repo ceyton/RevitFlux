@@ -203,7 +203,11 @@ public class ExplainVisibilityTool : ICortexTool
         var box = e.get_BoundingBox(null);
         if (box == null)
         {
-            if (!e.ViewSpecific) r.Add(new VisibilityFact { Check = "other", Hides = true, Holder = Holder.Element, Certainty = Certainty.Likely, Detail = "has no model geometry" });
+            // Links, grids and levels have no box of their own and are drawn all the same.
+            if (e is DatumPlane datum && !datum.CanBeVisibleInView(view))
+                r.Add(new VisibilityFact { Check = "other", Hides = true, Holder = Holder.Geometry, Detail = "does not stand upright on this view" });
+            else if (!e.ViewSpecific && e is not (DatumPlane or RevitLinkInstance))
+                r.Add(new VisibilityFact { Check = "other", Hides = true, Holder = Holder.Element, Certainty = Certainty.Likely, Detail = "has no model geometry" });
             return r;
         }
 

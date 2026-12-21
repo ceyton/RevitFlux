@@ -799,6 +799,89 @@ Fixed after that run; tests pass on R24/R26, R23 compiles; NOT installed, NOT se
   reload_linked_file_from too reports a failed load. The confirmation says the undo history is cleared.
 - manage_links reload_from checks the path as the other link tools do.
 
+## Sheet production fixes, 2026-12-20 (host results for Revit 2024 below)
+
+From the issue log of a day of drawing sheets over linked models. Unit tests cover the host-free rules only;
+everything that touches Revit still needs the steps below.
+
+| Tool | Change |
+|---|---|
+| get_current_view_elements | Returns the asked `fields` only, names unknown ones (`unknownFields`); full circles and ellipses no longer fail the call; more category names work |
+| get_element_parameters | `parameterNames` filter with `notFound`; values with their unit; no repeated parameters |
+| send_code_to_revit | Errors name the exception, its cause and the line; scripts may read and write the image export folder |
+| tag_elements | `linkInstanceId` (also rooms in a link), `placements` per element, reports blank tags and tags Revit moved |
+| edit_tags (new, hidden) | get / set existing tags: head, leader, elbow; reports overlaps |
+| create_dimensions | `elementIds` is read as documented (`referenceIds` still works), elements in a link, `face`, `direction`, chains with `points`; replies with values and `notVisible` with reasons |
+| datum_extents (new, hidden) | get / set / copy the 2D length and heads of grids and levels in one view |
+| sheet_layout (new, hidden) | get / set viewports, titles, schedules and text on a sheet; reports overlaps and what leaves the title block |
+| place_viewport | Also places schedules |
+
+Behaviour changes: create_dimensions and tag_elements answer `success: false, outcome: partial` when some items
+failed, so a batch step or graph node with a partly failed call now fails.
+
+Host steps (blank unsaved project, Revit 2024 and 2026; a second small test model is needed as the link):
+
+40. View with a full-circle detail line: get_current_view_elements lists it; `fields` limits the columns.
+41. A script that throws: the reply names the exception and the line. A script reads an exported image.
+42. Link with walls, a door and a room: tag_elements with `linkInstanceId`; the tags show text. edit_tags get, then
+    set head and elbow; a tag without leader keeps its size in the report.
+43. create_dimensions: two parallel walls of different length (square to the walls, right value); the same two in
+    the link; host wall to linked wall; a door with face center; three points as a chain; a point outside the crop and
+    a hidden Dimensions category both appear in `notVisible`. Note which form of link reference Revit accepted: the
+    converted form is a known workaround, not yet proven here.
+44. datum_extents: margin, stub top, bubbles left for levels, reset, copy to a parallel plan; a grid drawn in the
+    other direction; a grid that was already 2D. The 3D extents in another view stay as they were.
+45. sheet_layout get on a sheet with two viewports, a schedule and text; set center, topLeft, titleOffset, titleLine,
+    rotation; boxes match the sheet. place_viewport with a schedule: centred on the point.
+
+### Second part, 2026-12-21 (host results for Revit 2024 below)
+
+| Tool | Change |
+|---|---|
+| operate_element | `viewIds` for every view action; hide and unhide name the elements a view cannot hide instead of stopping |
+| view_crop | `shape` (corners or "rectangle"), `rotation` of a plan, `annotationCrop`; get returns them |
+| create_view | Section by `lineStart`/`lineEnd`/`side`; `direction` as [x,y]; elevation at `wallId` (also in a link); `width`, `zRange`, `depth`, `viewFamilyType` |
+| export_view_image | `viewIds` + `namePrefix`: several views, file names that stay the same |
+| sheet_compare (new, hidden) | baseline / compare: which sheets look different, where in paper mm, with a picture |
+| send_code_to_revit | Compiles against the assemblies scripts need first (Revit 2023/2024); reply has `timeMs` {compile, script, commit} from 3 s up; the metrics always have them |
+| docs/unit-packages.md | Design proposal for sets of several sheets per unit; nothing built |
+
+Behaviour changes: an elevation's `direction` is where it looks, read back from Revit (an index was assumed before, not
+checked); an unknown direction is refused instead of read as north; a hide with some refused elements is a partial failure.
+
+Script time, measured on 2026-12-21: in 128 calls of one day the fastest runs in Revit 2024 took about 4 s, also when the
+script did not compile. Outside Revit the same compiler takes 0.16 s for a small script with 4 references, 1.0 s with 150
+and 1.7 s with 227, and every loaded assembly was given to it. Expected gain about 3 s per call; the longer runs
+(median 11 s, up to 113 s) were not split into phases then, so their cause is still open: read `timeMs` or `metrics phases`.
+
+46. operate_element hide with `viewIds` of two views not open, one element that cannot be hidden: the others are hidden.
+47. view_crop on a plan: rotation 35, then an L-shape, then "rectangle", rotation 0; annotationCrop 10, false.
+48. create_view: section by a line at 30 degrees looks to its left, start on the left; elevation north, [1,1], and at a wall
+    in a link; zRange, width and depth as given; a wrong viewFamilyType lists the names.
+49. export_view_image with three sheets and a prefix, twice: the same three files.
+50. sheet_compare baseline, compare (all the same), move a tag, compare: that sheet only, area at the tag in paper mm. Check
+    that the picture covers the sheet's outline: the mm depend on it.
+51. A small script twice: `metrics` with phases shows compile well under 1 s in Revit 2024; a script using a type of
+    another loaded add-in still compiles (second try).
+
+### Host results, 2026-12-21 (Revit 2024, blank project with a small linked model)
+
+Passed: tags on linked walls, doors and rooms; dimensions host, linked, mixed, door centre, grids, points, both faces,
+and `notVisible` for a crop and a hidden category; datum margin, stub, bubbles, copy, reset; view_crop shape, rectangle,
+annotationCrop; create_view by a line, north, [1,1] and at a linked wall; hide with refused elements; sheet_layout get,
+center, topLeft, titleOffset, titleLine, rotation, schedule; export of several sheets twice with the same names;
+sheet_compare areas in the right place on paper. Small scripts take 0.3 to 0.4 s (about 4 s before).
+
+Found, fixed and verified in Revit 2024 the same day:
+
+- view_crop `rotation` found no crop region on plans: it is an element without a category that names the view in ID_PARAM.
+- create_dimensions `notVisible` blamed grids and links ("has no model geometry"), which are drawn all the same.
+- datum_extents reported the 3D length for a stub wholly outside the crop, where Revit gives no line.
+- sheet_compare called every sheet changed because of the printed date and time: a place that changed on nearly every
+  sheet of one size (three or more) is now told once in `onNearlyEverySheet`. With one or two sheets it still counts.
+- Scripts: a name that was not found made the compiler read all loaded assemblies: 44 s the first time, 4 s after. Now
+  only assemblies whose name matches the missing one are added, so a typo costs nothing (0.3 s).
+
 ## Next concrete step
 
 Install, then in a blank project (or the saved fin-test.rvt, which is a test file): link fin-structure.rvt (grid C only),

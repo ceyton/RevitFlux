@@ -176,6 +176,36 @@ public class ToolResponseShaperTests
     }
 
     [Fact]
+    public void ShapeGetElementParameters_ByName_KeepsEmptyAndNotFound_AndMergesExactRepeats()
+    {
+        var payload = JObject.Parse("""
+        {
+          "message": "Retrieved parameters for 1 elements",
+          "filtered": true,
+          "elements": [
+            {
+              "elementId": 1, "elementName": "Door", "category": "Doors",
+              "notFound": ["Widht"],
+              "parameters": [
+                { "name": "Mark", "value": null, "hasValue": false },
+                { "name": "Level", "value": 12, "hasValue": true },
+                { "name": "Level", "value": 12, "hasValue": true },
+                { "name": "Width (A)", "value": "900 mm", "hasValue": true },
+                { "name": "Width (B)", "value": "950 mm", "hasValue": true }
+              ]
+            }
+          ]
+        }
+        """);
+
+        var element = ToolResponseShaper.Shape("get_element_parameters", payload, compact: true, summaryOnly: false)["elements"]![0]!;
+
+        Assert.Equal("Widht", element["notFound"]![0]!.Value<string>());
+        Assert.Equal(new[] { "Mark", "Level", "Width (A)", "Width (B)" },
+            element["parameters"]!.Select(p => p["name"]!.Value<string>()));
+    }
+
+    [Fact]
     public void ShapeAuditFamiliesCompact_KeepsCoreFieldsAndDropsAuditBooleans()
     {
         var payload = JObject.Parse("""

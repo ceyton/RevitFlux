@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitFlux.Core.Results;
+using RevitFlux.Core.Security;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
 using RevitFlux.Tools.Utilities;
@@ -14,6 +16,7 @@ namespace RevitFlux.Tools.Views;
 /// <summary>
 /// Exports one view or sheet to a PNG or JPG file, optionally limited to a region of the
 /// view. The region is set on the crop box inside a transaction group that is rolled back.
+/// Several views at once get file names that stay the same from one export to the next.
 /// </summary>
 [ToolSafety(true, false)]
 public class ExportViewImageTool : ICortexTool, ICommandTimeoutTool
@@ -31,7 +34,8 @@ public class ExportViewImageTool : ICortexTool, ICommandTimeoutTool
         if (doc == null)
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "No active document in session");
 
-        var viewIdValue = input["viewId"]?.Value<long>() ?? 0;
+        var many = Spec.Ids(input["viewIds"]);
+        var viewIdValue = many.Count > 0 ? many[0] : input["viewId"]?.Value<long>() ?? 0;
         var view = viewIdValue > 0 ? doc.GetElement(ToolHelpers.ToElementId(viewIdValue)) as View : doc.ActiveView;
         if (view == null || view.IsTemplate || !view.CanBePrinted)
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, $"View {viewIdValue} cannot be exported");
@@ -45,7 +49,7 @@ public class ExportViewImageTool : ICortexTool, ICommandTimeoutTool
         var requested = input["folder"]?.Value<string>();
         if (string.IsNullOrWhiteSpace(requested))
             // Revit's own temp folder is per session and removed when Revit closes.
-            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp", "RevitFlux", "images");
+            folder = WorkFolders.Images;
         else if (!PathSafety.TryResolveSafe(requested, out folder, out var pathError))
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, pathError,
                 suggestion: "Use a folder under Documents, Desktop, Downloads, the user profile or temp, or leave folder out.");
@@ -57,20 +61,16 @@ public class ExportViewImageTool : ICortexTool, ICommandTimeoutTool
         if (region && view is ViewSheet)
             return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "A region needs a view with a crop box, not a sheet");
 
+        var namePrefix = input["namePrefix"]?.Value<string>();
+        if (many.Count > 0 || namePrefix != null)
+        {
+            if (region) return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "right and up go with one viewId, without namePrefix");
+            return ExportMany(doc, many.Count > 0 ? many.Distinct().ToList() : new List<long> { Spec.Id(view.Id) }, folder, namePrefix, pixels, format == "png");
+        }
+
         var prefix = "rf_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
         var started = DateTime.Now.AddSeconds(-2);
-        var options = new ImageExportOptions
-        {
-            FilePath = Path.Combine(folder, prefix),
-            ExportRange = ExportRange.SetOfViews,
-            ZoomType = ZoomFitType.FitToPage,
-            FitDirection = FitDirectionType.Horizontal,
-            PixelSize = pixels,
-            ImageResolution = ImageResolution.DPI_150,
-            HLRandWFViewsFileType = format == "png" ? ImageFileType.PNG : ImageFileType.JPEGLossless,
-            ShadowViewsFileType = format == "png" ? ImageFileType.PNG : ImageFileType.JPEGLossless,
-        };
-        options.SetViewsAndSheets(new List<ElementId> { view.Id });
+        var options = Pictures.Options(view, Path.Combine(folder, prefix), pixels, format == "png");
 
         try
         {
@@ -130,6 +130,45 @@ public class ExportViewImageTool : ICortexTool, ICommandTimeoutTool
         {
             file = file.FullName, sizeKb = file.Length / 1024, pixelSize = pixels,
             view = view.Name, region = region ? (bool?)true : null,
+        });
+    }
+
+    /// <summary>After this the rest is left for a next call, so Revit is not held for minutes.</summary>
+    private const int BudgetSeconds = 120;
+
+    private static CortexResult<object> ExportMany(Document doc, List<long> ids, string folder, string? prefix, int pixels, bool png)
+    {
+        var clock = Stopwatch.StartNew();
+        var taken = new HashSet<string>();
+        var files = new List<object>();
+        var failed = new List<object>();
+        var remaining = new List<long>();
+        foreach (var id in ids)
+        {
+            var view = doc.GetElement(ToolHelpers.ToElementId(id)) as View;
+            if (view == null || view.IsTemplate || !view.CanBePrinted) { failed.Add(new { viewId = id, reason = "cannot be exported" }); continue; }
+            // Named before the time check, so a name does not depend on how far a call came.
+            var name = PictureNames.For(prefix, view is ViewSheet sheet ? sheet.SheetNumber : view.Name, id, taken);
+            if (clock.Elapsed.TotalSeconds > BudgetSeconds) { remaining.Add(id); continue; }
+            try
+            {
+                var file = Path.Combine(folder, name + (png ? ".png" : ".jpg"));
+                Pictures.Export(doc, view, file, pixels, png);
+                files.Add(new { viewId = id, file = Path.GetFileName(file), sizeKb = new FileInfo(file).Length / 1024 });
+            }
+            catch (Exception ex) { failed.Add(new { viewId = id, reason = ex.Message }); }
+        }
+        if (files.Count == 0)
+            return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "Nothing was exported",
+                context: new Dictionary<string, object> { ["failed"] = failed });
+        return ToolHelpers.OkLean(new
+        {
+            success = failed.Count > 0 ? false : (bool?)null,
+            outcome = failed.Count > 0 ? "partial" : null,
+            folder, pixelSize = pixels, files,
+            failed = failed.Count > 0 ? failed : null,
+            remaining = remaining.Count > 0 ? remaining : null,
+            next = remaining.Count > 0 ? "Not finished: call again with viewIds = remaining" : null
         });
     }
 

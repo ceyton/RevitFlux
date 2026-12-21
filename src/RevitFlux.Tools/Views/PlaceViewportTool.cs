@@ -4,12 +4,13 @@ using Newtonsoft.Json.Linq;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
+using RevitFlux.Tools.Sheets;
 using RevitFlux.Tools.Utilities;
 
 namespace RevitFlux.Tools.Views;
 
 /// <summary>
-/// Places a view on a sheet at the specified position.
+/// Places a view or a schedule on a sheet, centred on the specified position.
 /// </summary>
 [ToolSafety(false, false)]
 public class PlaceViewportTool : ICortexTool
@@ -18,7 +19,7 @@ public class PlaceViewportTool : ICortexTool
     public string Category => "Views";
     public bool RequiresDocument => true;
     public bool IsDynamic => false;
-    public string Description => "Places a view on a sheet at the specified position, with optional rotation and viewport type.";
+    public string Description => "Places a view or schedule on a sheet, centred on the specified position, with optional rotation and viewport type.";
     private const double MmPerFoot = 304.8;
 
     public CortexResult<object> Execute(JObject input, CortexSession session)
@@ -52,6 +53,8 @@ public class PlaceViewportTool : ICortexTool
 #endif
             if (sheet == null) return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "Sheet not found");
             if (view == null) return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "View not found");
+
+            if (view is ViewSchedule schedule) return PlaceSchedule(doc, sheet, schedule, posXMm, posYMm, rotation);
 
             if (!Viewport.CanAddViewToSheet(doc, sheetEid, viewEid))
                 return CortexResult<object>.Fail(CortexErrorCode.InvalidInput,
@@ -100,5 +103,43 @@ public class PlaceViewportTool : ICortexTool
         {
             return CortexResult<object>.Fail(CortexErrorCode.Unknown, $"Failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// A schedule is no viewport: it has its own kind of instance, placed by its corner. It may be on
+    /// several sheets.
+    /// </summary>
+    private static CortexResult<object> PlaceSchedule(Document doc, ViewSheet sheet, ViewSchedule schedule, double x, double y, string? rotation)
+    {
+        if (schedule.IsTemplate || schedule.IsTitleblockRevisionSchedule || schedule.IsInternalKeynoteSchedule)
+            return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "This schedule cannot be placed on a sheet (template, revision or internal keynote schedule)");
+
+        using var tx = new Transaction(doc, "RevitFlux: Place Schedule");
+        var failures = TransactionFailureHandling.SuppressWarnings(tx);
+        tx.Start();
+        var instance = ScheduleSheetInstance.Create(doc, sheet.Id, schedule.Id, new XYZ(x / MmPerFoot, y / MmPerFoot, 0));
+        if (!string.IsNullOrEmpty(rotation))
+            instance.Rotation = rotation!.ToLowerInvariant() switch
+            {
+                "clockwise" => ViewportRotation.Clockwise,
+                "counterclockwise" => ViewportRotation.Counterclockwise,
+                _ => ViewportRotation.None,
+            };
+        doc.Regenerate();
+        // Centred like a viewport. An empty schedule may have no size: its corner stays at the point.
+        var sized = SheetLayoutTool.Box(doc, sheet, instance) != null;
+        if (sized) SheetLayoutTool.MoveTo(doc, sheet, instance, x, y, topLeft: false);
+        if (tx.Commit() != TransactionStatus.Committed)
+            return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
+                $"Revit rolled back the transaction: {TransactionFailureHandling.Describe(failures)}");
+
+        return ToolHelpers.OkLean(new
+        {
+            scheduleInstanceId = ToolHelpers.GetElementIdValue(instance.Id),
+            sheetNumber = sheet.SheetNumber,
+            viewName = schedule.Name,
+            rotation = instance.Rotation.ToString(),
+            note = sized ? null : "Revit gave no size for the schedule: its top left corner is at the position."
+        });
     }
 }

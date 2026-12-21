@@ -33,11 +33,12 @@ public static class ActionContract
     private static readonly HashSet<string> ViewWhenImplicit = new HashSet<string>(StringComparer.Ordinal)
     {
         "create_color_legend", "create_dimensions", "create_text_note", "create_spot_elevations",
-        "tag_elements", "tag_rooms", "tag_walls", "color_elements", "create_array", "create_filled_region",
-        "create_filled_regions", "create_detail_items", "override_graphics", "view_graphics", "view_crop"
+        "tag_elements", "edit_tags", "tag_rooms", "tag_walls", "color_elements", "create_array", "create_filled_region",
+        "create_filled_regions", "create_detail_items", "override_graphics", "view_graphics", "view_crop",
+        "datum_extents", "sheet_layout"
     };
 
-    private static readonly string[] ViewKeys = { "viewId", "view_id", "targetViewId", "view" };
+    private static readonly string[] ViewKeys = { "viewId", "view_id", "viewIds", "targetViewId", "view", "sheetId" };
 
     /// <summary>operate_element actions that change the active view.</summary>
     private static readonly HashSet<string> ViewActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -53,13 +54,15 @@ public static class ActionContract
     public static ScopeDependency DependenciesOf(string tool, JObject args)
     {
         var on = ScopeDependency.Document;
+        // operate_element wraps its arguments in "data".
+        if (tool == "operate_element" && args["data"] is JObject data) args = data;
         var scope = args["scope"]?.Type == JTokenType.String ? args["scope"]!.ToString() : null;
         if (string.Equals(scope, "selection", StringComparison.OrdinalIgnoreCase)) on |= ScopeDependency.Selection;
         if (string.Equals(scope, "active_view", StringComparison.OrdinalIgnoreCase)) on |= ScopeDependency.View;
         if (args["useSelection"]?.Type == JTokenType.Boolean && args["useSelection"]!.Value<bool>()) on |= ScopeDependency.Selection;
         var noView = ViewKeys.All(k => args[k] == null || args[k]!.Type == JTokenType.Null);
         if (ViewWhenImplicit.Contains(tool) && noView) on |= ScopeDependency.View;
-        if (tool == "operate_element" && args["action"]?.ToString() is { } action && ViewActions.Contains(action)) on |= ScopeDependency.View;
+        if (tool == "operate_element" && args["action"]?.ToString() is { } action && ViewActions.Contains(action) && noView) on |= ScopeDependency.View;
         return on;
     }
 

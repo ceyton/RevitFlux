@@ -357,7 +357,7 @@ public static class ProjectTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "tag_elements"), Description("Tag elements in a view with tagTypeId or their category's loaded tag. Skips elements already tagged there. Rooms: tag_rooms. exampleTagId: plan the view's doors like that tag (preview), then apply with planDigest + approve.")]
+    [McpServerTool(Name = "tag_elements"), Description("Tag elements in a view with tagTypeId or their category's loaded tag. Skips elements already tagged there. linkInstanceId: elements and rooms of a link. Rooms of this model: tag_rooms. exampleTagId: plan the view's doors like that tag (preview), then apply with planDigest + approve.")]
     public static async Task<string> TagElements(
         RevitConnectionManager revit,
         [Description("Element ids, at most 1000")] long[]? elementIds = null,
@@ -371,6 +371,8 @@ public static class ProjectTools
         [Description("Add a leader")] bool? leader = null,
         [Description("horizontal | vertical")] string? orientation = null,
         [Description("Skip elements already tagged in the view. Default true")] bool? skipTagged = null,
+        [Description("Link instance id: elementIds are ids in that link")] long? linkInstanceId = null,
+        [Description("JSON array, exact places: [{id (element), head, end, elbow, straighten}] as in edit_tags")] string? placements = null,
         CancellationToken ct = default)
     {
         var p = new JObject();
@@ -385,7 +387,27 @@ public static class ProjectTools
         if (leader != null) p["leader"] = leader;
         if (orientation != null) p["orientation"] = orientation;
         if (skipTagged != null) p["skipTagged"] = skipTagged;
+        if (linkInstanceId != null) p["linkInstanceId"] = linkInstanceId;
+        if (placements != null) p["placements"] = JArray.Parse(placements);
         var result = await revit.ExecuteAsync("tag_elements", p, ct);
+        return result.ToLean();
+    }
+
+    [McpServerTool(Name = "edit_tags"), Description("Existing tags in a view. get: text, tagged element, head, leader end, elbow, head box, and what covers what (tags, leaders, doors). set: move them. Points are [right, up] mm as in view_crop, or [x, y, z] model mm.")]
+    public static async Task<string> EditTags(
+        RevitConnectionManager revit,
+        [Description("get | set. Default get")] string? action = null,
+        [Description("View id; default the active view")] long? viewId = null,
+        [Description("get: only these tags")] long[]? tagIds = null,
+        [Description("set: JSON array [{id, head?, end?, elbow?, leader?, attached?, orientation?, straighten? (horizontal|vertical|elbow), target? (element id, for tags with several leaders)}]")] string? edits = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject();
+        if (action != null) p["action"] = action;
+        if (viewId != null) p["viewId"] = viewId;
+        if (tagIds != null) p["tagIds"] = new JArray(tagIds.Cast<object>().ToArray());
+        if (edits != null) p["edits"] = JArray.Parse(edits);
+        var result = await revit.ExecuteAsync("edit_tags", p, ct);
         return result.ToLean();
     }
 
@@ -539,7 +561,7 @@ public static class ProjectTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "send_code_to_revit"), Description("LAST RESORT: run C# in Revit, only when no dedicated tool fits (check find_tools; e.g. get_geometry, set_element_parameters, ai_element_filter) and the user has given explicit consent. Sandboxed; Revit asks the user to confirm unless they turned that off. Revit 2023/2024 compile C# 5 (no $\"\", ?., nameof, out var, pattern matching, reused local names); 2025+ current C#. BuiltInParameter names vary by Revit version. No family editing. Globals: document, uiDocument, app, failures (IFailuresPreprocessor, e.g. SketchEditScope.Commit(failures)), files (ReadAllText/WriteAllText/GetFiles... under Documents, Desktop, temp, model folder). Open transactions and edit scopes are closed for you. Errors give the script line. Scope collectors to a view or category: whole-model annotation scans can freeze Revit. Return only the data you need.")]
+    [McpServerTool(Name = "send_code_to_revit"), Description("LAST RESORT: run C# in Revit, only when no dedicated tool fits (check find_tools; e.g. get_geometry, set_element_parameters, ai_element_filter) and the user has given explicit consent. Sandboxed; Revit asks the user to confirm unless they turned that off. Revit 2023/2024 compile C# 5 (no $\"\", ?., nameof, out var, pattern matching, reused local names); 2025+ current C#. BuiltInParameter names vary by Revit version. No family editing. Globals: document, uiDocument, app, failures (IFailuresPreprocessor, e.g. SketchEditScope.Commit(failures)), files (ReadAllText/WriteAllText/GetFiles... under Documents, Desktop, temp, model folder; ImagesFolder = export_view_image output). Open transactions and edit scopes are closed for you. Errors give the line and statement. Scope collectors to a view or category: whole-model annotation scans can freeze Revit. Return only the data you need.")]
     public static async Task<string> SendCodeToRevit(
         RevitConnectionManager revit,
         [Description("C# method body; end with return")] string? code = null,

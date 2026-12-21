@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Text;
@@ -85,7 +84,7 @@ public static class ScriptSource
 
     /// <summary>Runs the bound script under the transaction mode and builds the result.</summary>
     public static CortexResult<object> Execute(Func<object?> script, ScriptGlobals globals,
-        Core.Tools.ScriptTransactionMode mode, ScriptScopes scopes)
+        Core.Tools.ScriptTransactionMode mode, ScriptScopes scopes, string code, string? members)
     {
         object? result;
         CortexResult<object>? failure;
@@ -97,30 +96,26 @@ public static class ScriptSource
         catch (Exception ex)
         {
             var inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
-            return RuntimeFailure(inner, mode, scopes, globals.failures);
+            return RuntimeFailure(inner, mode, scopes, globals.failures, code, members);
         }
         if (failure != null) return failure;
 
         var data = Serialize(result);
         if (scopes.Closed.Count > 0)
             data["warning"] = "Script left scopes open; closed them: " + string.Join("; ", scopes.Closed);
+        // Where the time went, when there was enough of it to matter.
+        var phases = Core.Session.CallReport.Current?.Phases?
+            .Where(p => p.Key is "compile" or "script" or "commit").ToDictionary(p => p.Key, p => p.Value);
+        if (phases != null && phases.Values.Sum() >= 3000 && data["timeMs"] == null) data["timeMs"] = JObject.FromObject(phases);
         return CortexResult<object>.Ok(data);
     }
 
     private static CortexResult<object> RuntimeFailure(Exception ex, Core.Tools.ScriptTransactionMode mode,
-        ScriptScopes scopes, Utilities.TransactionFailureHandling.FailureCapture? failures)
+        ScriptScopes scopes, Utilities.TransactionFailureHandling.FailureCapture? failures, string code, string? members)
     {
-        var sb = new StringBuilder();
-        sb.Append(ex.GetType().Name);
-        var at = ScriptLine(ex);
-        if (at != null) sb.Append(" at ").Append(at);
-        sb.Append(": ").Append(ex.Message);
-        if (at == null)
-        {
-            // No line info: show the top frames instead of the whole trace.
-            var frames = (ex.StackTrace ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Take(3);
-            sb.Append(" | ").Append(string.Join(" | ", frames));
-        }
+        // The compiled text, because columns count in the rewritten source.
+        var sb = new StringBuilder(ScriptErrorText.Describe(ex, ScriptWhere,
+            file => ScriptRewriter.TrackScopes(IsMembers(file) ? members ?? "" : code)));
         if (failures != null && failures.Errors.Count > 0)
             sb.Append(" | Revit errors: ").Append(Utilities.TransactionFailureHandling.Describe(failures));
         if (scopes.Closed.Count > 0)
@@ -149,23 +144,10 @@ public static class ScriptSource
         return "Fix the reported line. Open transactions and edit scopes were closed for you; do not call Cancel yourself after a failed Commit.";
     }
 
-    /// <summary>"Line N" of the deepest script frame, or null when there is no line info.</summary>
-    public static string? ScriptLine(Exception ex)
-    {
-        try
-        {
-            foreach (var frame in new StackTrace(ex, true).GetFrames() ?? new StackFrame[0])
-            {
-                var file = frame.GetFileName();
-                if (file == null || frame.GetFileLineNumber() <= 0) continue;
-                if (file.EndsWith(ScriptFile, StringComparison.OrdinalIgnoreCase)
-                    || file.EndsWith(MembersFile, StringComparison.OrdinalIgnoreCase))
-                    return Where(file, frame.GetFileLineNumber());
-            }
-        }
-        catch { }
-        return null;
-    }
+    private static bool IsMembers(string file) => file.EndsWith(MembersFile, StringComparison.OrdinalIgnoreCase);
+
+    private static string? ScriptWhere(string file, int line) =>
+        IsMembers(file) || file.EndsWith(ScriptFile, StringComparison.OrdinalIgnoreCase) ? Where(file, line) : null;
 
     public static JObject Serialize(object? result)
     {

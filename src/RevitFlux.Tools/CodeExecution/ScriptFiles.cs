@@ -37,6 +37,12 @@ public sealed class ScriptFiles
     public string[] GetFiles(string folder, string pattern = "*") => Directory.GetFiles(Check(folder), pattern);
     public void Delete(string path) => File.Delete(Check(path));
 
+    /// <summary>Where export_view_image writes its pictures; made when missing.</summary>
+    public string ImagesFolder
+    {
+        get { return Directory.CreateDirectory(WorkFolders.Images).FullName; }
+    }
+
     /// <summary>Returns the full path, or throws with the allowed folders named.</summary>
     public string Check(string path)
     {
@@ -45,7 +51,7 @@ public sealed class ScriptFiles
         if (!Allowed(full))
             throw new UnauthorizedAccessException(
                 "files: '" + full + "' is outside the allowed folders (Documents, Desktop, Downloads, temp, " +
-                "the model's folder, or ScriptFolders in ~/.revitflux/settings.json).");
+                "files.ImagesFolder, the model's folder, or ScriptFolders in ~/.revitflux/settings.json).");
         return full;
     }
 
@@ -54,6 +60,8 @@ public sealed class ScriptFiles
         if (full.StartsWith(@"\\", StringComparison.Ordinal)) return false;
         if (Under(full, CortexSettings.HomeFolder)) return false; // settings, logs, scripts
         if (Under(full, _modelFolder)) return true;
+        // Inside Revit the temp folder is one per session, so name our own lasting one too.
+        if (Under(full, WorkFolders.Temp)) return true;
         foreach (var extra in CortexSettings.Load().ScriptFolders ?? new string[0])
             if (Under(full, extra)) return true;
 

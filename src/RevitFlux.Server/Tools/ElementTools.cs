@@ -8,12 +8,13 @@ namespace RevitFlux.Server.Tools;
 [McpServerToolType]
 public static class ElementTools
 {
-    [McpServerTool(Name = "get_element_parameters"), Description("Get all parameters of specific elements by their Revit element IDs.")]
+    [McpServerTool(Name = "get_element_parameters"), Description("Parameters of elements; numbers with their unit.")]
     public static async Task<string> GetElementParameters(
         RevitConnectionManager revit,
-        [Description("Array of Revit element IDs to query")] long[] elementIds,
-        [Description("Include type-level parameters. Default: true")] bool includeTypeParameters = true,
-        [Description("Return compact parameter rows (name+value only) and skip empty params. Default: true")] bool compact = true,
+        [Description("Element ids")] long[] elementIds,
+        [Description("Include type parameters")] bool includeTypeParameters = true,
+        [Description("Name and value only, skip empty parameters")] bool compact = true,
+        [Description("Only these (display or built-in names)")] string[]? parameterNames = null,
         CancellationToken ct = default)
     {
         var p = new JObject
@@ -21,6 +22,7 @@ public static class ElementTools
             ["elementIds"] = new JArray(elementIds.Cast<object>().ToArray()),
             ["includeTypeParameters"] = includeTypeParameters,
         };
+        if (parameterNames is { Length: > 0 }) p["parameterNames"] = new JArray(parameterNames);
         var result = await revit.ExecuteAsync("get_element_parameters", p, ct);
         return ToolResponseShaper.Shape("get_element_parameters", result, compact, summaryOnly: false).ToLean();
     }
@@ -81,6 +83,7 @@ public static class ElementTools
         RevitConnectionManager revit,
         [Description("Element IDs to operate on")] long[] elementIds,
         [Description("Action to perform")] string action,
+        [Description("Views to act in; default the active view")] long[]? viewIds = null,
         CancellationToken ct = default)
     {
         var data = new JObject
@@ -88,6 +91,7 @@ public static class ElementTools
             ["elementIds"] = new JArray(elementIds.Cast<object>().ToArray()),
             ["action"] = action,
         };
+        if (viewIds != null) data["viewIds"] = new JArray(viewIds.Cast<object>().ToArray());
         var p = new JObject { ["data"] = data };
         var result = await revit.ExecuteAsync("operate_element", p, ct);
         return result.ToLean();

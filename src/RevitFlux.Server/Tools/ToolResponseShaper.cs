@@ -50,13 +50,20 @@ public static class ToolResponseShaper
 
     private static JToken ShapeGetElementParameters(JToken payload)
     {
+        // Parameters asked for by name are shown even when empty: that is the answer.
+        var filtered = payload["filtered"]?.Type == JTokenType.Boolean && payload["filtered"]!.Value<bool>();
+
         var elements = payload["elements"]?.Children<JObject>().Select(el =>
         {
             // A missing element must not look like one without parameters.
             if (el["error"] is { Type: not JTokenType.Null }) return (JObject)el.DeepClone();
 
             var parameters = el["parameters"]?.Children<JObject>()
-                .Where(p => p["hasValue"]?.Value<bool>() == true)
+                .Where(p => filtered || p["hasValue"]?.Value<bool>() == true)
+                // Two built-in parameters with one name and one value are one row to the reader;
+                // different values come with different names.
+                .GroupBy(p => (p["name"]?.ToString(), p["value"]?.ToString()))
+                .Select(g => g.First())
                 .Select(p => new JObject
                 {
                     ["name"] = p["name"],
@@ -64,13 +71,15 @@ public static class ToolResponseShaper
                 })
                 .ToArray() ?? System.Array.Empty<JObject>();
 
-            return new JObject
+            var shaped = new JObject
             {
                 ["elementId"] = el["elementId"],
                 ["elementName"] = el["elementName"],
-                ["category"] = el["category"],
-                ["parameters"] = new JArray(parameters)
+                ["category"] = el["category"]
             };
+            if (el["notFound"] is JArray missing) shaped["notFound"] = missing.DeepClone();
+            shaped["parameters"] = new JArray(parameters);
+            return shaped;
         }).ToArray() ?? System.Array.Empty<JObject>();
 
         return new JObject

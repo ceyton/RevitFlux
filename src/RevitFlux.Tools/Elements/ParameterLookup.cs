@@ -124,7 +124,7 @@ internal static class ParameterLookup
         return areaReinforcement?.AreaReinforcementType;
     }
 
-    private static bool TryParseBuiltInParameter(string? value, out BuiltInParameter builtInParameter)
+    internal static bool TryParseBuiltInParameter(string? value, out BuiltInParameter builtInParameter)
     {
         builtInParameter = default(BuiltInParameter);
 

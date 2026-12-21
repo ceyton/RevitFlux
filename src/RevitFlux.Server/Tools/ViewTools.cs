@@ -21,7 +21,7 @@ public static class ViewTools
         [Description("Origin X in mm (for Section/Elevation). Default: 0")] double? originX = null,
         [Description("Origin Y in mm (for Section/Elevation). Default: 0")] double? originY = null,
         [Description("Origin Z in mm (for Section/Elevation). Default: 0")] double? originZ = null,
-        [Description("Facing direction for Section/Elevation: north | south | east | west. Default: north")] string? direction = null,
+        [Description("Section/Elevation looks: north | south | east | west (model Y is north), or [x,y] for any angle. Default: north")] string? direction = null,
         [Description("View template element ID to apply on creation (optional)")] long? templateId = null,
         [Description("View template name to apply on creation (alternative to templateId)")] string? templateName = null,
         [Description("Activate the crop box. Default: unchanged")] bool? cropActive = null,
@@ -29,6 +29,15 @@ public static class ViewTools
         [Description("Crop rectangle max corner as JSON {\"x\":mm,\"y\":mm}. Requires cropMin")] string? cropMax = null,
         [Description("Camera: eye point [x, y, z] mm")] double[]? eye = null,
         [Description("Camera: point looked at [x, y, z] mm")] double[]? target = null,
+        [Description("Section: line start [x, y] mm, the left side of the drawing (instead of origin and direction)")] double[]? lineStart = null,
+        [Description("Section: line end [x, y] mm")] double[]? lineEnd = null,
+        [Description("Section by line: look to the left | right of the line. Default left")] string? side = null,
+        [Description("Elevation: look square at this wall")] long? wallId = null,
+        [Description("The link wallId is in")] long? linkInstanceId = null,
+        [Description("Section/Elevation: width mm")] double? width = null,
+        [Description("Section/Elevation: [bottom, top] model heights mm")] double[]? zRange = null,
+        [Description("Section/Elevation: far clip mm")] double? depth = null,
+        [Description("View type name, e.g. a project's own section type")] string? viewFamilyType = null,
         CancellationToken ct = default)
     {
         var p = new JObject { ["viewType"] = viewType };
@@ -42,7 +51,16 @@ public static class ViewTools
         if (originX != null) p["originX"] = originX;
         if (originY != null) p["originY"] = originY;
         if (originZ != null) p["originZ"] = originZ;
-        if (direction != null) p["direction"] = direction;
+        if (direction != null) p["direction"] = direction.TrimStart().StartsWith('[') ? JArray.Parse(direction) : direction;
+        if (lineStart != null) p["lineStart"] = new JArray(lineStart.Cast<object>().ToArray());
+        if (lineEnd != null) p["lineEnd"] = new JArray(lineEnd.Cast<object>().ToArray());
+        if (side != null) p["side"] = side;
+        if (wallId != null) p["wallId"] = wallId;
+        if (linkInstanceId != null) p["linkInstanceId"] = linkInstanceId;
+        if (width != null) p["width"] = width;
+        if (zRange != null) p["zRange"] = new JArray(zRange.Cast<object>().ToArray());
+        if (depth != null) p["depth"] = depth;
+        if (viewFamilyType != null) p["viewFamilyType"] = viewFamilyType;
         if (templateId != null) p["templateId"] = templateId;
         if (templateName != null) p["templateName"] = templateName;
         if (cropActive != null) p["cropActive"] = cropActive;
@@ -81,8 +99,8 @@ public static class ViewTools
         [Description("Maximum number of elements to return")] int? limit = 50,
         [Description("Model categories (OST_ or display names)")] string[]? modelCategoryList = null,
         [Description("Annotation categories (e.g. OST_Dimensions, Text Notes)")] string[]? annotationCategoryList = null,
-        [Description("Legacy single-category filter; mapped into modelCategoryList for backward compatibility")] string? categoryFilter = null,
-        [Description("Specific fields to include in the response")] string[]? fields = null,
+        [Description("Old form of modelCategoryList")] string? categoryFilter = null,
+        [Description("Return only id and these: name, category, typeName, familyName, location, Length or parameter names")] string[]? fields = null,
         CancellationToken ct = default)
     {
         var p = new JObject();
@@ -191,7 +209,7 @@ public static class ViewTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "view_crop"), Description("Get or set a view's crop box in view mm (right/up from the crop origin), far clip, and a section's line in plan mm. Returns origin and directions.")]
+    [McpServerTool(Name = "view_crop"), Description("Get or set a view's crop in view mm (right/up from the crop origin): box, shape, annotation crop, a plan's rotation; far clip, and a section's line in plan mm. Returns origin and directions.")]
     public static async Task<string> ViewCrop(
         RevitConnectionManager revit,
         [Description("get | set")] string action = "get",
@@ -204,6 +222,9 @@ public static class ViewTools
         [Description("Crop the view")] bool? cropActive = null,
         [Description("Show the crop region")] bool? cropVisible = null,
         [Description("Detach the scope box that controls the crop")] bool? clearScopeBox = null,
+        [Description("Shaped crop: JSON corners [[right,up],...] in view mm, or \"rectangle\" to remove the shape")] string? shape = null,
+        [Description("Plans: degrees counterclockwise from model X to the view's right direction (0 = not turned). Applied before right, up and shape")] double? rotation = null,
+        [Description("true | false | offset in paper mm | JSON {left, right, top, bottom}")] string? annotationCrop = null,
         CancellationToken ct = default)
     {
         var p = new JObject { ["action"] = action };
@@ -220,11 +241,14 @@ public static class ViewTools
         if (cropActive != null) p["cropActive"] = cropActive;
         if (cropVisible != null) p["cropVisible"] = cropVisible;
         if (clearScopeBox != null) p["clearScopeBox"] = clearScopeBox;
+        if (shape != null) p["shape"] = shape.TrimStart().StartsWith('[') ? JArray.Parse(shape) : shape.Trim('"', ' ');
+        if (rotation != null) p["rotation"] = rotation;
+        if (annotationCrop != null) p["annotationCrop"] = JToken.Parse(annotationCrop);
         var result = await revit.ExecuteAsync("view_crop", p, ct);
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "export_view_image"), Description("Export a view or sheet to a PNG/JPG file and return its path. right/up (view mm, as in view_crop) export only that region; the model is not changed.")]
+    [McpServerTool(Name = "export_view_image"), Description("Export a view or sheet to a PNG/JPG file and return its path. right/up (view mm, as in view_crop) export only that region; the model is not changed. viewIds exports several, named <namePrefix>_<sheet number or view name>, over earlier files of that name.")]
     public static async Task<string> ExportViewImage(
         RevitConnectionManager revit,
         [Description("View or sheet id; default the active view")] long? viewId = null,
@@ -233,6 +257,8 @@ public static class ViewTools
         [Description("Output folder; default %TEMP%\\RevitFlux\\images")] string? folder = null,
         [Description("Region along the view's right direction [min, max] mm")] double[]? right = null,
         [Description("Region along the view's up direction [min, max] mm")] double[]? up = null,
+        [Description("Several views or sheets")] long[]? viewIds = null,
+        [Description("Start of the file names")] string? namePrefix = null,
         CancellationToken ct = default)
     {
         var p = new JObject();
@@ -242,7 +268,26 @@ public static class ViewTools
         if (folder != null) p["folder"] = folder;
         if (right != null) p["right"] = new JArray(right.Cast<object>().ToArray());
         if (up != null) p["up"] = new JArray(up.Cast<object>().ToArray());
+        if (viewIds != null) p["viewIds"] = new JArray(viewIds.Cast<object>().ToArray());
+        if (namePrefix != null) p["namePrefix"] = namePrefix;
         var result = await revit.ExecuteAsync("export_view_image", p, 200, ct);
+        return result.ToLean();
+    }
+
+    [McpServerTool(Name = "sheet_compare", ReadOnly = true), Description("Check that sheets look the same after a change. baseline before it: keeps pictures of the sheets. compare after it: per changed sheet the areas in paper mm and a picture with the changes in red. The model is only read.")]
+    public static async Task<string> SheetCompare(
+        RevitConnectionManager revit,
+        [Description("baseline | compare")] string action,
+        [Description("Sheets; default all (baseline starts over), or all in the baseline (compare)")] long[]? sheetIds = null,
+        [Description("Baseline name. Default sheets")] string? name = null,
+        [Description("baseline: picture width in pixels. Default 3000")] int? pixelSize = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject { ["action"] = action };
+        if (sheetIds != null) p["sheetIds"] = new JArray(sheetIds.Cast<object>().ToArray());
+        if (name != null) p["name"] = name;
+        if (pixelSize != null) p["pixelSize"] = pixelSize;
+        var result = await revit.ExecuteAsync("sheet_compare", p, 260, ct);
         return result.ToLean();
     }
 
@@ -264,13 +309,13 @@ public static class ViewTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "place_viewport"), Description("Place a view on a sheet as a viewport, with optional rotation and viewport type.")]
+    [McpServerTool(Name = "place_viewport"), Description("Place a view or a schedule on a sheet, with optional rotation and viewport type. Move it later with sheet_layout.")]
     public static async Task<string> PlaceViewport(
         RevitConnectionManager revit,
         [Description("Sheet element ID")] long sheetId,
-        [Description("View element ID to place")] long viewId,
-        [Description("X coordinate for viewport center, in mm")] double? positionX = null,
-        [Description("Y coordinate for viewport center, in mm")] double? positionY = null,
+        [Description("View or schedule id to place")] long viewId,
+        [Description("X of the center, paper mm")] double? positionX = null,
+        [Description("Y of the center, paper mm")] double? positionY = null,
         [Description("Rotation: none | clockwise | counterclockwise. Default: none")] string? rotation = null,
         [Description("Viewport type (ElementType) id to apply")] long? viewportTypeId = null,
         CancellationToken ct = default)
@@ -354,6 +399,22 @@ public static class ViewTools
     }
 
     // ── Viewport & View Template tools ──────────────────────────────────
+
+    [McpServerTool(Name = "sheet_layout"), Description("Layout of a sheet in paper mm. get: viewports, schedules and text with box, center, type, rotation, title; what overlaps; what leaves the title block. set: change them, same report after. A viewport's box is its crop region, without level heads and marks outside it.")]
+    public static async Task<string> SheetLayout(
+        RevitConnectionManager revit,
+        [Description("get | set. Default get")] string? action = null,
+        [Description("Sheet id; default the active sheet")] long? sheetId = null,
+        [Description("set: JSON array [{id, center:[x,y] or topLeft:[x,y], typeId?, rotation? (none|clockwise|counterclockwise), titleOffset:[x,y]? (from the viewport's lower left corner), titleLine? (length)}]")] string? edits = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject();
+        if (action != null) p["action"] = action;
+        if (sheetId != null) p["sheetId"] = sheetId;
+        if (edits != null) p["edits"] = JArray.Parse(edits);
+        var result = await revit.ExecuteAsync("sheet_layout", p, ct);
+        return result.ToLean();
+    }
 
     [McpServerTool(Name = "align_viewports"), Description("Align viewports across sheets. 'placement' matches box centers; 'model' matches the box outline min-corner so equal-scale views of the same region line up.")]
     public static async Task<string> AlignViewports(
