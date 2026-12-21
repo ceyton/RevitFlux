@@ -78,6 +78,7 @@ public static class PreviewPolicy
             ["graph"] = Actions(("delete", true)),
             ["tag_elements"] = Actions(("from_example", true)),
             ["drawing_package"] = Actions(("apply", true)),
+            ["unit_package"] = Actions(("apply", true)),
             ["facade_fins"] = Actions(("apply", true)),
             ["fix_visibility"] = Any(true),
         };
@@ -96,6 +97,7 @@ public static class PreviewPolicy
             ["graph"] = Set("history", "get", "list", "show"),
             // Only apply changes the model; the rest read it or keep rules on this computer.
             ["drawing_package"] = Set("learn", "rules", "list", "lock", "unlock", "approve", "protect", "unprotect", "plan", "review", "delete"),
+            ["unit_package"] = Set("list", "units", "remove", "learn", "set", "change", "approve", "plan", "review", "check", "delete"),
             ["facade_fins"] = Set("resolve", "study", "lock", "unlock", "override"),
         };
 
@@ -111,6 +113,7 @@ public static class PreviewPolicy
             ["sheet_layout"] = "get",
             ["manage_project_parameters"] = "list",
             ["drawing_package"] = "plan",
+            ["unit_package"] = "plan",
             ["facade_fins"] = "study",
         };
 
