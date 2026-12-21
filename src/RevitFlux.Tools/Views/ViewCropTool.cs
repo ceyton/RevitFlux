@@ -146,7 +146,7 @@ public class ViewCropTool : ICortexTool
 
         var active = view.CropBoxActive;
         if (!active) { view.CropBoxActive = true; doc.Regenerate(); }
-        var region = Viewer(doc, view);
+        var region = CropRegion(doc, view);
         if (region == null) return "Revit has no crop region element for this view, so it cannot be turned";
         var box = view.CropBox;
         var centre = box.Transform.OfPoint((box.Min + box.Max) / 2);
@@ -211,6 +211,11 @@ public class ViewCropTool : ICortexTool
     }
 
     /// <summary>The element that stands for the view in the model: a section's marker, a plan's crop region.</summary>
+    /// <summary>A plan's crop region: an element without a category that names the view in ID_PARAM.</summary>
+    private static Element? CropRegion(Document doc, View view) => new FilteredElementCollector(doc)
+        .WherePasses(new ElementParameterFilter(ParameterFilterRuleFactory.CreateEqualsRule(new ElementId(BuiltInParameter.ID_PARAM), view.Id)))
+        .FirstOrDefault(x => x.Id != view.Id && x.Category == null);
+
     private static Element? Viewer(Document doc, View view) => new FilteredElementCollector(doc)
         .OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType().FirstOrDefault(x => x.Name == view.Name);
 

@@ -119,6 +119,7 @@ public class DatumExtentsTool : ICortexTool
         // The view's own line only exists once the ends are 2D and the model is regenerated. One
         // regeneration for all of them: it is the slow part in a large model.
         var was3D = new HashSet<ElementId>();
+        var drawn = new Dictionary<ElementId, Line>();
         if (ways > 0 && !reset)
         {
             foreach (var d in usable)
@@ -139,7 +140,7 @@ public class DatumExtentsTool : ICortexTool
                 if (reset)
                     foreach (var end in Ends) d.SetDatumExtentType(end, view, DatumExtentType.Model);
                 else if (ways > 0)
-                    SetLine(doc, view, d, plane, line => range != null ? (range[0].Value<double>(), range[1].Value<double>())
+                    drawn[d.Id] = SetLine(doc, view, d, plane, line => range != null ? (range[0].Value<double>(), range[1].Value<double>())
                         : margin != null ? line.Across(cropBox, margin.Value)
                         : line.Stub(cropBox, side!, length, stub!["gap"]?.Value<double>() ?? 0)
                             ?? throw new InvalidOperationException($"does not run to the {side} of this view"));
@@ -164,10 +165,10 @@ public class DatumExtentsTool : ICortexTool
         }
         if (tx.Commit() != TransactionStatus.Committed)
             return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed, $"Revit rolled back the change: {TransactionFailureHandling.Describe(failures)}");
-        return Reply(view, changed, skipped, changed.Count);
+        return Reply(view, changed, skipped, changed.Count, drawn);
     }
 
-    private static void SetLine(Document doc, View view, DatumPlane datum, ViewPlane plane, Func<DatumLine, (double From, double To)> where)
+    private static Line SetLine(Document doc, View view, DatumPlane datum, ViewPlane plane, Func<DatumLine, (double From, double To)> where)
     {
         var curve = Own(view, datum);
         if (curve == null)
@@ -188,7 +189,9 @@ public class DatumExtentsTool : ICortexTool
         var (from, to) = where(drawn);
         var parts = drawn.Parts(from, to) ?? throw new InvalidOperationException("the new length is shorter than 1 mm");
         // Points on the line Revit gave, in its direction: anything else is refused as not coincident.
-        datum.SetCurveInView(DatumExtentType.ViewSpecific, view, Line.CreateBound(start + along * parts.T0, start + along * parts.T1));
+        var set = Line.CreateBound(start + along * parts.T0, start + along * parts.T1);
+        datum.SetCurveInView(DatumExtentType.ViewSpecific, view, set);
+        return set;
     }
 
     private static Curve? Own(View view, DatumPlane datum) =>
@@ -244,22 +247,25 @@ public class DatumExtentsTool : ICortexTool
         return Reply(view, changed, skipped, changed.Count);
     }
 
-    private static CortexResult<object> Reply(View view, List<DatumPlane> datums, List<object> skipped, int count)
+    private static CortexResult<object> Reply(View view, List<DatumPlane> datums, List<object> skipped, int count, Dictionary<ElementId, Line>? drawn = null)
     {
         var plane = ViewPlane.Of(view);
+        var rows = datums.Select(d => Row(view, plane, d, drawn != null && drawn.TryGetValue(d.Id, out var l) ? l : null)).ToList();
         return ToolHelpers.OkLean(new
         {
             success = skipped.Count > 0 ? false : (bool?)null,
             outcome = skipped.Count > 0 ? "partial" : null,
             viewId = Spec.Id(view.Id),
             count,
-            datums = datums.Select(d => Row(view, plane, d)).ToList(),
+            datums = rows,
+            note = rows.Any(r => r["extent"] is string x && x != "3D" && r["start"] == null)
+                ? "No start and end: Revit gives no line for a grid or level drawn wholly outside the crop" : null,
             skipped = skipped.Count > 0 ? skipped : null
         });
     }
 
     /// <summary>One row per grid or level, with the same keys in every row.</summary>
-    private static Dictionary<string, object?> Row(View view, ViewPlane plane, DatumPlane datum)
+    private static Dictionary<string, object?> Row(View view, ViewPlane plane, DatumPlane datum, Line? set)
     {
         var row = new Dictionary<string, object?>
         {
@@ -271,8 +277,14 @@ public class DatumExtentsTool : ICortexTool
         row["extent"] = own == 0 ? "3D" : own == 2 ? "2D" : "2D and 3D";
         if (Drawn(view, datum) is not Curve curve || !curve.IsBound) return row;
         var line = new DatumLine(plane.ToView(curve.GetEndPoint(0)), plane.ToView(curve.GetEndPoint(1)));
-        row["start"] = ViewPlane.Row(line.Start);
-        row["end"] = ViewPlane.Row(line.End);
+        // Drawn wholly outside the crop, Revit gives no line of the view's own: the model's would be a wrong length.
+        var own2D = set ?? Own(view, datum);
+        if (own == 0 || own2D != null)
+        {
+            var shown = own == 0 ? curve : own2D!;
+            row["start"] = ViewPlane.Row(plane.ToView(shown.GetEndPoint(0)));
+            row["end"] = ViewPlane.Row(plane.ToView(shown.GetEndPoint(1)));
+        }
         var heads = Ends.Where(e => datum.HasBubbleInView(e, view) && datum.IsBubbleVisibleInView(e, view))
             .Select(e => line.SideOf(e == DatumEnds.End1)).ToList();
         row["bubbles"] = heads.Count == 0 ? "none" : heads.Count == 2 ? "both" : heads[0];

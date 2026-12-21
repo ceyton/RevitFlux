@@ -95,6 +95,19 @@ public sealed class PictureDiff
     }
 
     /// <summary>
+    /// Areas that changed at the same place on nearly every sheet, such as a printed date and time:
+    /// per sheet, which of its areas are such ones. Needs three sheets; a larger change that covers
+    /// such a place is not one of them.
+    /// </summary>
+    public static List<bool[]> Repeated(IReadOnlyList<IReadOnlyList<PixelBox>> sheets, int margin = 40)
+    {
+        bool Within(PixelBox a, PixelBox b) => a.Left >= b.Left - margin && a.Top >= b.Top - margin
+            && a.Right <= b.Right + margin && a.Bottom <= b.Bottom + margin;
+        var enough = Math.Max(3, (int)Math.Ceiling(sheets.Count * 0.8));
+        return sheets.Select(own => own.Select(a => sheets.Count(s => s.Any(b => Within(a, b) && Within(b, a))) >= enough).ToArray()).ToList();
+    }
+
+    /// <summary>
     /// An area in paper mm as [left, bottom, right, top]. Null when the picture does not have the
     /// proportions of the paper: the place would be a guess.
     /// </summary>

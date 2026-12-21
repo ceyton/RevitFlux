@@ -53,6 +53,21 @@ public class PictureDiffTests
     }
 
     [Fact]
+    public void Repeated_FindsAStampOnEverySheet_AndKeepsRealChanges()
+    {
+        PixelBox stamp(int shift) => new PixelBox(900 + shift, 100, 920, 130);
+        var real = new PixelBox(300, 300, 340, 320);
+        var over = new PixelBox(500, 50, 950, 160);
+        var r = PictureDiff.Repeated(new[] { new[] { stamp(0) }, new[] { stamp(3), real }, new[] { stamp(5) }, new[] { stamp(1) }, new[] { over } });
+        Assert.Equal(new[] { true, false }, r[1]);
+        Assert.True(r[0][0] && r[2][0] && r[3][0]);
+        Assert.False(r[4][0]);
+        // Two sheets, or a place that other sheets did not change at, prove nothing.
+        Assert.False(PictureDiff.Repeated(new[] { new[] { real }, new[] { real } })[0][0]);
+        Assert.False(PictureDiff.Repeated(new[] { new[] { real }, new[] { real }, new[] { real }, new PixelBox[0], new PixelBox[0] })[0][0]);
+    }
+
+    [Fact]
     public void DifferentSizes_AreRefused() =>
         Assert.Throws<ArgumentException>(() => new PictureDiff(new byte[4], White(), W, H));
 

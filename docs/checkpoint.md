@@ -864,6 +864,24 @@ and 1.7 s with 227, and every loaded assembly was given to it. Expected gain abo
 51. A small script twice: `metrics` with phases shows compile well under 1 s in Revit 2024; a script using a type of
     another loaded add-in still compiles (second try).
 
+### Host results, 2026-12-21 (Revit 2024, blank project with a small linked model)
+
+Passed: tags on linked walls, doors and rooms; dimensions host, linked, mixed, door centre, grids, points, both faces,
+and `notVisible` for a crop and a hidden category; datum margin, stub, bubbles, copy, reset; view_crop shape, rectangle,
+annotationCrop; create_view by a line, north, [1,1] and at a linked wall; hide with refused elements; sheet_layout get,
+center, topLeft, titleOffset, titleLine, rotation, schedule; export of several sheets twice with the same names;
+sheet_compare areas in the right place on paper. Small scripts take 0.3 to 0.4 s (about 4 s before).
+
+Found and fixed after, NOT host-verified yet:
+
+- view_crop `rotation` found no crop region on plans: it is an element without a category that names the view in ID_PARAM.
+- create_dimensions `notVisible` blamed grids and links ("has no model geometry"), which are drawn all the same.
+- datum_extents reported the 3D length for a stub wholly outside the crop, where Revit gives no line.
+- sheet_compare called every sheet changed because of the printed date and time: a place that changed on nearly every
+  sheet of one size (three or more) is now told once in `onNearlyEverySheet`. With one or two sheets it still counts.
+- Scripts: a name that was not found made the compiler read all loaded assemblies: 44 s the first time, 4 s after. Now
+  only assemblies whose name matches the missing one are added, so a typo costs nothing.
+
 ## Next concrete step
 
 Install, then in a blank project (or the saved fin-test.rvt, which is a test file): link fin-structure.rvt (grid C only),

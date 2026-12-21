@@ -103,6 +103,8 @@ public class SheetCompareTool : ICortexTool, ICommandTimeoutTool
 
         var changed = new List<object>();
         var same = new List<string>();
+        var different = new List<Different>();
+        var sizes = new Dictionary<string, int>();
         var remaining = new List<long>();
         var clock = Stopwatch.StartNew();
         foreach (var entry in chosen)
@@ -121,15 +123,41 @@ public class SheetCompareTool : ICortexTool, ICommandTimeoutTool
             File.Delete(after);
             if (a.Width != b.Width || a.Height != b.Height) { changed.Add(Row(id, number, "the sheet has another size, or something was put outside its edge")); continue; }
             var diff = new PictureDiff(a.Pixels, b.Pixels, a.Width, a.Height);
+            var paper = Paper(sheet);
+            var format = string.Join("x", paper.Select(v => Math.Round(v)));
+            sizes[format] = sizes.TryGetValue(format, out var n) ? n + 1 : 1;
             if (diff.ChangedPixels == 0) { same.Add(sheet.SheetNumber); continue; }
 
             var picture = Path.Combine(folder, PictureNames.Clean("diff_" + sheet.SheetNumber + "_" + id) + ".png");
             Pictures.WritePng(picture, diff.Picture(), a.Width, a.Height);
-            var paper = Paper(sheet);
-            var areas = diff.Areas.Take(MaxAreas).Select(x => PictureDiff.ToPaper(x, a.Width, a.Height, paper)).ToList();
-            var placed = areas.All(x => x != null);
-            changed.Add(Row(id, sheet.SheetNumber, placed ? "changed" : "changed (the place on paper is not known; see the picture)",
-                placed ? areas : null, diff.Areas.Count - Math.Min(diff.Areas.Count, MaxAreas), picture));
+            different.Add(new Different(id, sheet.SheetNumber, format, diff.Areas, a.Width, a.Height, paper, picture));
+        }
+
+        // The same place on nearly every sheet of one size is told once: mostly a printed date and time.
+        var everywhere = new List<object>();
+        foreach (var group in different.GroupBy(d => d.Format))
+        {
+            var sheets = group.ToList();
+            // Sheets of this size without any change count too: then the place is not on nearly every sheet.
+            var boxes = sheets.Select(d => d.Areas).Concat(Enumerable.Repeat<IReadOnlyList<PixelBox>>(new PixelBox[0], sizes[group.Key] - sheets.Count)).ToList();
+            var repeated = PictureDiff.Repeated(boxes);
+            var told = false;
+            for (var i = 0; i < sheets.Count; i++)
+            {
+                var d = sheets[i];
+                List<double[]?> OnPaper(bool common) => d.Areas.Where((_, k) => repeated[i][k] == common).Select(x => PictureDiff.ToPaper(x, d.Width, d.Height, d.Paper)).ToList();
+                var common = OnPaper(true);
+                var own = OnPaper(false);
+                if (common.Count > 0 && !told)
+                {
+                    everywhere.Add(new { sheets = Enumerable.Range(0, sheets.Count).Count(k => repeated[k].Any(x => x)), areas = common.Contains(null) ? null : common, picture = d.Picture });
+                    told = true;
+                }
+                if (own.Count == 0) { same.Add(d.Number); continue; }
+                var placed = !own.Contains(null);
+                changed.Add(Row(d.Id, d.Number, placed ? "changed" : "changed (the place on paper is not known; see the picture)",
+                    placed ? own.Take(MaxAreas).ToList() : null, Math.Max(0, own.Count - MaxAreas), d.Picture));
+            }
         }
         var added = ids == null ? AllSheets(doc).Where(s => !known.Contains(Spec.Id(s.Id))).Select(s => s.SheetNumber).ToList() : new List<string>();
         var notInBaseline = ids?.Where(i => !known.Contains(i)).ToList();
@@ -140,11 +168,27 @@ public class SheetCompareTool : ICortexTool, ICommandTimeoutTool
             changedCount = changed.Count,
             changed,
             same,
+            onNearlyEverySheet = everywhere.Count > 0 ? everywhere : null,
+            note = everywhere.Count > 0 ? "onNearlyEverySheet changed at one place on nearly all sheets of a size (mostly a printed date and time) and is not counted as changed" : null,
             newSheets = added.Count > 0 ? added : null,
             notInBaseline = notInBaseline?.Count > 0 ? notInBaseline : null,
             remaining = remaining.Count > 0 ? remaining : null,
             next = remaining.Count > 0 ? "Not finished: call compare again with sheetIds = remaining" : null
         });
+    }
+
+    private sealed class Different
+    {
+        public Different(long id, string number, string format, IReadOnlyList<PixelBox> areas, int width, int height, double[] paper, string picture)
+        { Id = id; Number = number; Format = format; Areas = areas; Width = width; Height = height; Paper = paper; Picture = picture; }
+        public long Id { get; }
+        public string Number { get; }
+        public string Format { get; }
+        public IReadOnlyList<PixelBox> Areas { get; }
+        public int Width { get; }
+        public int Height { get; }
+        public double[] Paper { get; }
+        public string Picture { get; }
     }
 
     /// <summary>One row per sheet that is not the same; areas are [left, bottom, right, top] in paper mm.</summary>
