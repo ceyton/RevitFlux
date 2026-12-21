@@ -37,15 +37,23 @@ public static class CodeDomExecutor
             Directory.CreateDirectory(BinFolder);
             CleanOldBinaries();
 
-            // First against the few assemblies nearly every script needs, which is about ten times as
-            // fast; against everything Revit has loaded only when a name was not found.
+            // Against the few assemblies nearly every script needs; then with those that can hold a name
+            // that was not found. All that Revit has loaded would take up to 44 s.
             CompilerResults compileResult;
             using (Phase.Time("compile"))
             {
-                compileResult = Compile(wrappedCode, all: false);
-                if (compileResult.Errors.HasErrors && ScriptReferences.MayNeedMore(
-                        compileResult.Errors.Cast<CompilerError>().Where(e => !e.IsWarning).Select(e => e.ErrorNumber)))
-                    compileResult = Compile(wrappedCode, all: true);
+                var more = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                compileResult = Compile(wrappedCode, more);
+                for (var round = 0; round < 3 && compileResult.Errors.HasErrors; round++)
+                {
+                    var wanted = ScriptReferences.Wanted(
+                        compileResult.Errors.Cast<CompilerError>().Where(e => !e.IsWarning).Select(e => (e.ErrorNumber, e.ErrorText)),
+                        AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic).Select(a => a.GetName().Name));
+                    var before = more.Count;
+                    more.UnionWith(wanted);
+                    if (more.Count == before) break;
+                    compileResult = Compile(wrappedCode, more);
+                }
             }
 
             if (compileResult.Errors.HasErrors)
@@ -74,7 +82,7 @@ public static class CodeDomExecutor
             code, members);
     }
 
-    private static CompilerResults Compile(string source, bool all)
+    private static CompilerResults Compile(string source, HashSet<string> more)
     {
         var parameters = new CompilerParameters
         {
@@ -94,7 +102,7 @@ public static class CodeDomExecutor
             {
                 if (asm.IsDynamic || string.IsNullOrEmpty(asm.Location)) continue;
                 var name = asm.GetName().Name ?? string.Empty;
-                if ((all || ScriptReferences.IsBasic(name, asm.Location, windows)) && seenReferences.Add(name))
+                if ((more.Contains(name) || ScriptReferences.IsBasic(name, asm.Location, windows)) && seenReferences.Add(name))
                     parameters.ReferencedAssemblies.Add(asm.Location);
             }
             catch { }
