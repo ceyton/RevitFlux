@@ -21,7 +21,7 @@ public static class ViewTools
         [Description("Origin X in mm (for Section/Elevation). Default: 0")] double? originX = null,
         [Description("Origin Y in mm (for Section/Elevation). Default: 0")] double? originY = null,
         [Description("Origin Z in mm (for Section/Elevation). Default: 0")] double? originZ = null,
-        [Description("Facing direction for Section/Elevation: north | south | east | west. Default: north")] string? direction = null,
+        [Description("Section/Elevation looks: north | south | east | west (model Y is north), or [x,y] for any angle. Default: north")] string? direction = null,
         [Description("View template element ID to apply on creation (optional)")] long? templateId = null,
         [Description("View template name to apply on creation (alternative to templateId)")] string? templateName = null,
         [Description("Activate the crop box. Default: unchanged")] bool? cropActive = null,
@@ -29,6 +29,15 @@ public static class ViewTools
         [Description("Crop rectangle max corner as JSON {\"x\":mm,\"y\":mm}. Requires cropMin")] string? cropMax = null,
         [Description("Camera: eye point [x, y, z] mm")] double[]? eye = null,
         [Description("Camera: point looked at [x, y, z] mm")] double[]? target = null,
+        [Description("Section: line start [x, y] mm, the left side of the drawing (instead of origin and direction)")] double[]? lineStart = null,
+        [Description("Section: line end [x, y] mm")] double[]? lineEnd = null,
+        [Description("Section by line: look to the left | right of the line. Default left")] string? side = null,
+        [Description("Elevation: look square at this wall")] long? wallId = null,
+        [Description("The link wallId is in")] long? linkInstanceId = null,
+        [Description("Section/Elevation: width mm")] double? width = null,
+        [Description("Section/Elevation: [bottom, top] model heights mm")] double[]? zRange = null,
+        [Description("Section/Elevation: far clip mm")] double? depth = null,
+        [Description("View type name, e.g. a project's own section type")] string? viewFamilyType = null,
         CancellationToken ct = default)
     {
         var p = new JObject { ["viewType"] = viewType };
@@ -42,7 +51,16 @@ public static class ViewTools
         if (originX != null) p["originX"] = originX;
         if (originY != null) p["originY"] = originY;
         if (originZ != null) p["originZ"] = originZ;
-        if (direction != null) p["direction"] = direction;
+        if (direction != null) p["direction"] = direction.TrimStart().StartsWith('[') ? JArray.Parse(direction) : direction;
+        if (lineStart != null) p["lineStart"] = new JArray(lineStart.Cast<object>().ToArray());
+        if (lineEnd != null) p["lineEnd"] = new JArray(lineEnd.Cast<object>().ToArray());
+        if (side != null) p["side"] = side;
+        if (wallId != null) p["wallId"] = wallId;
+        if (linkInstanceId != null) p["linkInstanceId"] = linkInstanceId;
+        if (width != null) p["width"] = width;
+        if (zRange != null) p["zRange"] = new JArray(zRange.Cast<object>().ToArray());
+        if (depth != null) p["depth"] = depth;
+        if (viewFamilyType != null) p["viewFamilyType"] = viewFamilyType;
         if (templateId != null) p["templateId"] = templateId;
         if (templateName != null) p["templateName"] = templateName;
         if (cropActive != null) p["cropActive"] = cropActive;
@@ -191,7 +209,7 @@ public static class ViewTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "view_crop"), Description("Get or set a view's crop box in view mm (right/up from the crop origin), far clip, and a section's line in plan mm. Returns origin and directions.")]
+    [McpServerTool(Name = "view_crop"), Description("Get or set a view's crop in view mm (right/up from the crop origin): box, shape, annotation crop, a plan's rotation; far clip, and a section's line in plan mm. Returns origin and directions.")]
     public static async Task<string> ViewCrop(
         RevitConnectionManager revit,
         [Description("get | set")] string action = "get",
@@ -204,6 +222,9 @@ public static class ViewTools
         [Description("Crop the view")] bool? cropActive = null,
         [Description("Show the crop region")] bool? cropVisible = null,
         [Description("Detach the scope box that controls the crop")] bool? clearScopeBox = null,
+        [Description("Shaped crop: JSON corners [[right,up],...] in view mm, or \"rectangle\" to remove the shape")] string? shape = null,
+        [Description("Plans: degrees counterclockwise from model X to the view's right direction (0 = not turned). Applied before right, up and shape")] double? rotation = null,
+        [Description("true | false | offset in paper mm | JSON {left, right, top, bottom}")] string? annotationCrop = null,
         CancellationToken ct = default)
     {
         var p = new JObject { ["action"] = action };
@@ -220,6 +241,9 @@ public static class ViewTools
         if (cropActive != null) p["cropActive"] = cropActive;
         if (cropVisible != null) p["cropVisible"] = cropVisible;
         if (clearScopeBox != null) p["clearScopeBox"] = clearScopeBox;
+        if (shape != null) p["shape"] = shape.TrimStart().StartsWith('[') ? JArray.Parse(shape) : shape.Trim('"', ' ');
+        if (rotation != null) p["rotation"] = rotation;
+        if (annotationCrop != null) p["annotationCrop"] = JToken.Parse(annotationCrop);
         var result = await revit.ExecuteAsync("view_crop", p, ct);
         return result.ToLean();
     }

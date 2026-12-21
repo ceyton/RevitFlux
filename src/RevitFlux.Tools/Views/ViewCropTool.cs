@@ -1,17 +1,19 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
+using RevitFlux.Core.Workflows;
 using RevitFlux.Tools.Utilities;
 
 namespace RevitFlux.Tools.Views;
 
 /// <summary>
-/// Reads and sets a view's crop box in view coordinates (mm), the far clip of sections and
-/// elevations, and realigns a section by moving its line.
+/// Reads and sets a view's crop in view coordinates (mm): box, shape, annotation crop and, for plans,
+/// rotation; the far clip of sections and elevations; and realigns a section by moving its line.
 /// </summary>
 [ToolSafety(false, false)]
 public class ViewCropTool : ICortexTool
@@ -79,7 +81,10 @@ public class ViewCropTool : ICortexTool
 
         var right = Range(input["right"]);
         var up = Range(input["up"]);
-        if (right != null || up != null)
+        var shape = input["shape"] is JToken { Type: not JTokenType.Null } s ? s : null;
+        var rotation = input["rotation"]?.Value<double?>();
+        if (shape != null && (right != null || up != null)) return "Give shape, or right and up, not both";
+        if (right != null || up != null || shape != null || rotation != null)
         {
             // A scope box owns the crop: setting CropBox is ignored without an error.
             var scope = ScopeBox(view);
@@ -90,6 +95,11 @@ public class ViewCropTool : ICortexTool
                 scope.Value.param.Set(ElementId.InvalidElementId);
                 doc.Regenerate();
             }
+        }
+        // Rotation first: right, up and shape are meant in the turned view.
+        if (rotation != null && Rotate(doc, view, rotation.Value) is string turnError) return turnError;
+        if (right != null || up != null)
+        {
             var box = view.CropBox;
             var min = box.Min;
             var max = box.Max;
@@ -106,6 +116,10 @@ public class ViewCropTool : ICortexTool
                 return "Revit did not take the new crop (a scope box, a template or a dependent view may control it)";
         }
 
+        if (shape != null && SetShape(doc, view, shape) is string shapeError) return shapeError;
+        if (input["annotationCrop"] is JToken { Type: not JTokenType.Null } annotation
+            && SetAnnotationCrop(view, annotation) is string annotationError) return annotationError;
+
         if (input["farClip"] != null)
         {
             var far = view.get_Parameter(BuiltInParameter.VIEWER_BOUND_OFFSET_FAR);
@@ -116,6 +130,89 @@ public class ViewCropTool : ICortexTool
         }
         return null;
     }
+
+    /// <summary>
+    /// Turns a plan so that its right direction points <paramref name="degrees"/> counterclockwise from
+    /// the model's X axis. The view follows its crop region element, turned around the crop's centre.
+    /// </summary>
+    private static string? Rotate(Document doc, View view, double degrees)
+    {
+        if (view is not ViewPlan) return "rotation works on plans only; turn a section with lineStart and lineEnd";
+        var a = degrees * Math.PI / 180;
+        var to = new Core.Packages.P2(Math.Cos(a), Math.Sin(a));
+        double Off() => ViewAim.Turn(new Core.Packages.P2(view.RightDirection.X, view.RightDirection.Y), to);
+        var turn = Off();
+        if (Math.Abs(turn) < 1e-7) return null;
+
+        var active = view.CropBoxActive;
+        if (!active) { view.CropBoxActive = true; doc.Regenerate(); }
+        var region = Viewer(doc, view);
+        if (region == null) return "Revit has no crop region element for this view, so it cannot be turned";
+        var box = view.CropBox;
+        var centre = box.Transform.OfPoint((box.Min + box.Max) / 2);
+        ElementTransformUtils.RotateElement(doc, region.Id, Line.CreateBound(centre, centre + XYZ.BasisZ), turn);
+        doc.Regenerate();
+        if (!active) view.CropBoxActive = false;
+        return Math.Abs(Off()) < 1e-5 ? null
+            : "Revit did not turn the view (a scope box, a template, a dependent view or 'True North' may control it)";
+    }
+
+    /// <summary>shape: corners [[right, up], ...] in view mm, or "rectangle" to go back to a plain crop.</summary>
+    private static string? SetShape(Document doc, View view, JToken shape)
+    {
+        var manager = view.GetCropRegionShapeManager();
+        if (!manager.CanHaveShape) return "This view cannot have a shaped crop";
+        if (shape.Type == JTokenType.String && shape.Value<string>()!.Equals("rectangle", StringComparison.OrdinalIgnoreCase))
+        {
+            if (manager.ShapeSet) manager.RemoveCropRegionShape();
+            return null;
+        }
+        if (shape is not JArray rows || rows.Any(r => r is not JArray { Count: 2 }))
+            return "shape must be corners [[right, up], ...] in view mm, or \"rectangle\"";
+        var corners = CropShape.Corners(rows.Select(r => new Core.Packages.P2(r[0]!.Value<double>(), r[1]!.Value<double>())).ToList(), out var problem);
+        if (corners == null) return problem;
+        if (manager.Split) manager.RemoveSplit();
+
+        var plane = ViewPlane.Of(view);
+        var points = corners.Select(c => plane.ToModel(c)).ToList();
+        var loop = new CurveLoop();
+        for (var i = 0; i < points.Count; i++) loop.Append(Line.CreateBound(points[i], points[(i + 1) % points.Count]));
+        if (!manager.IsCropRegionShapeValid(loop)) return "Revit does not accept this crop shape";
+        manager.SetCropShape(loop);
+        view.CropBoxActive = true;
+        doc.Regenerate();
+        return null;
+    }
+
+    /// <summary>annotationCrop: true, false, or offsets in paper mm: one number or {left, right, top, bottom}.</summary>
+    private static string? SetAnnotationCrop(View view, JToken value)
+    {
+        var manager = view.GetCropRegionShapeManager();
+        var switchOn = view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE);
+        if (!manager.CanHaveAnnotationCrop || switchOn == null) return "This view has no annotation crop";
+        var on = value.Type != JTokenType.Boolean || value.Value<bool>();
+        if ((switchOn.AsInteger() == 1) != on)
+        {
+            if (switchOn.IsReadOnly) return "The annotation crop cannot be switched here (the view template may control it)";
+            switchOn.Set(on ? 1 : 0);
+        }
+        if (value.Type == JTokenType.Boolean) return null;
+        double? Offset(string side) => (value is JObject o ? o[side]?.Value<double?>() : value.Value<double>()) / Mm;
+        if (value is not JObject && value.Type is not (JTokenType.Integer or JTokenType.Float))
+            return "annotationCrop must be true, false, a number or {left, right, top, bottom} in paper mm";
+        // Revit's smallest offset is 1/8 inch on paper.
+        foreach (var side in new[] { "left", "right", "top", "bottom" })
+            if (Offset(side) is double small && small < 1.0 / 96 - 1e-9) return $"annotationCrop {side}: Revit needs 3.2 mm or more";
+        if (Offset("left") is double left) manager.LeftAnnotationCropOffset = left;
+        if (Offset("right") is double right) manager.RightAnnotationCropOffset = right;
+        if (Offset("top") is double top) manager.TopAnnotationCropOffset = top;
+        if (Offset("bottom") is double bottom) manager.BottomAnnotationCropOffset = bottom;
+        return null;
+    }
+
+    /// <summary>The element that stands for the view in the model: a section's marker, a plan's crop region.</summary>
+    private static Element? Viewer(Document doc, View view) => new FilteredElementCollector(doc)
+        .OfCategory(BuiltInCategory.OST_Viewers).WhereElementIsNotElementType().FirstOrDefault(x => x.Name == view.Name);
 
     // The section marker (an OST_Viewers element with the view's name) carries the line:
     // rotating and moving it moves the view. The crop width then follows the new length.
@@ -129,8 +226,7 @@ public class ViewCropTool : ICortexTool
         var length = (newEnd - newStart).GetLength();
         if (length < 1e-3) return "line start and end are the same point";
 
-        var marker = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Viewers)
-            .WhereElementIsNotElementType().FirstOrDefault(x => x.Name == view.Name);
+        var marker = Viewer(doc, view);
         if (marker == null) return "Section marker not found";
 
         var (oldStart, oldEnd) = SectionLine(view);
@@ -198,7 +294,39 @@ public class ViewCropTool : ICortexTool
             farClip = far != null && far.HasValue ? R(far.AsDouble() * Mm) : (double?)null,
             scopeBox = ScopeBox(view)?.name,
             line,
+            rotation = view is ViewPlan ? ViewAim.Degrees(new Core.Packages.P2(t.BasisX.X, t.BasisX.Y)) : (double?)null,
+            shape = Shape(view),
+            annotationCrop = AnnotationCrop(view),
         };
+    }
+
+    /// <summary>The corners of a crop that is not a rectangle.</summary>
+    private static List<double[]>? Shape(View view)
+    {
+        try
+        {
+            var manager = view.GetCropRegionShapeManager();
+            if (!manager.ShapeSet) return null;
+            var plane = ViewPlane.Of(view);
+            return manager.GetCropShape().SelectMany(l => l).Select(c => ViewPlane.Row(plane.ToView(c.GetEndPoint(0)))).ToList();
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
+    }
+
+    /// <summary>Offsets in paper mm; null when it is off.</summary>
+    private static object? AnnotationCrop(View view)
+    {
+        try
+        {
+            var manager = view.GetCropRegionShapeManager();
+            if (!manager.CanHaveAnnotationCrop || view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)?.AsInteger() != 1) return null;
+            return new
+            {
+                left = R(manager.LeftAnnotationCropOffset * Mm), right = R(manager.RightAnnotationCropOffset * Mm),
+                top = R(manager.TopAnnotationCropOffset * Mm), bottom = R(manager.BottomAnnotationCropOffset * Mm)
+            };
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
     }
 
     private static (double a, double b)? Range(JToken? token)

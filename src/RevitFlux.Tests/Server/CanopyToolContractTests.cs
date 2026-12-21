@@ -11,7 +11,9 @@ namespace RevitFlux.Tests.Server
     public class CanopyToolContractTests
     {
         [Theory]
-        [InlineData(typeof(ViewTools), "view_crop", new[] { "action", "viewId", "right", "up", "farClip", "lineStart", "lineEnd" })]
+        [InlineData(typeof(ViewTools), "view_crop", new[] { "action", "viewId", "right", "up", "farClip", "lineStart", "lineEnd", "shape", "rotation", "annotationCrop" })]
+        [InlineData(typeof(ViewTools), "create_view", new[] { "direction", "lineStart", "lineEnd", "side", "wallId", "linkInstanceId", "width", "zRange", "depth", "viewFamilyType" })]
+        [InlineData(typeof(ElementTools), "operate_element", new[] { "elementIds", "action", "viewIds" })]
         [InlineData(typeof(ViewTools), "sheet_layout", new[] { "action", "sheetId", "edits" })]
         [InlineData(typeof(ViewTools), "export_view_image", new[] { "viewId", "pixelSize", "format", "folder", "right", "up" })]
         [InlineData(typeof(ViewTools), "view_graphics", new[] { "action", "viewId", "categories", "filterId", "overrides" })]
