@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
     <RootNamespace>RevitFlux.Tools</RootNamespace>
     <AssemblyName>RevitFlux.Tools</AssemblyName>
+    <!-- Reads and writes pictures (sheet_compare). -->
+    <UseWPF>true</UseWPF>
   </PropertyGroup>
 
   <PropertyGroup Condition="$(Configuration.Contains('R23'))">

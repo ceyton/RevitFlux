@@ -248,7 +248,7 @@ public static class ViewTools
         return result.ToLean();
     }
 
-    [McpServerTool(Name = "export_view_image"), Description("Export a view or sheet to a PNG/JPG file and return its path. right/up (view mm, as in view_crop) export only that region; the model is not changed.")]
+    [McpServerTool(Name = "export_view_image"), Description("Export a view or sheet to a PNG/JPG file and return its path. right/up (view mm, as in view_crop) export only that region; the model is not changed. viewIds exports several, named <namePrefix>_<sheet number or view name>, over earlier files of that name.")]
     public static async Task<string> ExportViewImage(
         RevitConnectionManager revit,
         [Description("View or sheet id; default the active view")] long? viewId = null,
@@ -257,6 +257,8 @@ public static class ViewTools
         [Description("Output folder; default %TEMP%\\RevitFlux\\images")] string? folder = null,
         [Description("Region along the view's right direction [min, max] mm")] double[]? right = null,
         [Description("Region along the view's up direction [min, max] mm")] double[]? up = null,
+        [Description("Several views or sheets")] long[]? viewIds = null,
+        [Description("Start of the file names")] string? namePrefix = null,
         CancellationToken ct = default)
     {
         var p = new JObject();
@@ -266,7 +268,26 @@ public static class ViewTools
         if (folder != null) p["folder"] = folder;
         if (right != null) p["right"] = new JArray(right.Cast<object>().ToArray());
         if (up != null) p["up"] = new JArray(up.Cast<object>().ToArray());
+        if (viewIds != null) p["viewIds"] = new JArray(viewIds.Cast<object>().ToArray());
+        if (namePrefix != null) p["namePrefix"] = namePrefix;
         var result = await revit.ExecuteAsync("export_view_image", p, 200, ct);
+        return result.ToLean();
+    }
+
+    [McpServerTool(Name = "sheet_compare", ReadOnly = true), Description("Check that sheets look the same after a change. baseline before it: keeps pictures of the sheets. compare after it: per changed sheet the areas in paper mm and a picture with the changes in red. The model is only read.")]
+    public static async Task<string> SheetCompare(
+        RevitConnectionManager revit,
+        [Description("baseline | compare")] string action,
+        [Description("Sheets; default all (baseline starts over), or all in the baseline (compare)")] long[]? sheetIds = null,
+        [Description("Baseline name. Default sheets")] string? name = null,
+        [Description("baseline: picture width in pixels. Default 3000")] int? pixelSize = null,
+        CancellationToken ct = default)
+    {
+        var p = new JObject { ["action"] = action };
+        if (sheetIds != null) p["sheetIds"] = new JArray(sheetIds.Cast<object>().ToArray());
+        if (name != null) p["name"] = name;
+        if (pixelSize != null) p["pixelSize"] = pixelSize;
+        var result = await revit.ExecuteAsync("sheet_compare", p, 260, ct);
         return result.ToLean();
     }
 
