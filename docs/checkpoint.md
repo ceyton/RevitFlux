@@ -834,6 +834,36 @@ Host steps (blank unsaved project, Revit 2024 and 2026; a second small test mode
 45. sheet_layout get on a sheet with two viewports, a schedule and text; set center, topLeft, titleOffset, titleLine,
     rotation; boxes match the sheet. place_viewport with a schedule: centred on the point.
 
+### Second part, 2026-12-21 (built and tested, NOT installed, NOT host-verified)
+
+| Tool | Change |
+|---|---|
+| operate_element | `viewIds` for every view action; hide and unhide name the elements a view cannot hide instead of stopping |
+| view_crop | `shape` (corners or "rectangle"), `rotation` of a plan, `annotationCrop`; get returns them |
+| create_view | Section by `lineStart`/`lineEnd`/`side`; `direction` as [x,y]; elevation at `wallId` (also in a link); `width`, `zRange`, `depth`, `viewFamilyType` |
+| export_view_image | `viewIds` + `namePrefix`: several views, file names that stay the same |
+| sheet_compare (new, hidden) | baseline / compare: which sheets look different, where in paper mm, with a picture |
+| send_code_to_revit | Compiles against the assemblies scripts need first (Revit 2023/2024); reply has `timeMs` {compile, script, commit} from 3 s up; the metrics always have them |
+| docs/unit-packages.md | Design proposal for sets of several sheets per unit; nothing built |
+
+Behaviour changes: an elevation's `direction` is where it looks, read back from Revit (an index was assumed before, not
+checked); an unknown direction is refused instead of read as north; a hide with some refused elements is a partial failure.
+
+Script time, measured on 2026-12-21: in 128 calls of one day the fastest runs in Revit 2024 took about 4 s, also when the
+script did not compile. Outside Revit the same compiler takes 0.16 s for a small script with 4 references, 1.0 s with 150
+and 1.7 s with 227, and every loaded assembly was given to it. Expected gain about 3 s per call; the longer runs
+(median 11 s, up to 113 s) were not split into phases then, so their cause is still open: read `timeMs` or `metrics phases`.
+
+46. operate_element hide with `viewIds` of two views not open, one element that cannot be hidden: the others are hidden.
+47. view_crop on a plan: rotation 35, then an L-shape, then "rectangle", rotation 0; annotationCrop 10, false.
+48. create_view: section by a line at 30 degrees looks to its left, start on the left; elevation north, [1,1], and at a wall
+    in a link; zRange, width and depth as given; a wrong viewFamilyType lists the names.
+49. export_view_image with three sheets and a prefix, twice: the same three files.
+50. sheet_compare baseline, compare (all the same), move a tag, compare: that sheet only, area at the tag in paper mm. Check
+    that the picture covers the sheet's outline: the mm depend on it.
+51. A small script twice: `metrics` with phases shows compile well under 1 s in Revit 2024; a script using a type of
+    another loaded add-in still compiles (second try).
+
 ## Next concrete step
 
 Install, then in a blank project (or the saved fin-test.rvt, which is a test file): link fin-structure.rvt (grid C only),
