@@ -50,6 +50,7 @@ public static class RoslynExecutor
             string[] compileErrors;
             try
             {
+                using var timed = Core.Metrics.Phase.Time("compile");
                 var compile = GetCompileMethod();
                 var args = new object?[] { wrappedCode, referencePaths.ToArray(), 0, null, null };
                 assemblyBytes = (byte[]?)compile.Invoke(null, args);

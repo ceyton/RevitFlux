@@ -103,6 +103,10 @@ public static class ScriptSource
         var data = Serialize(result);
         if (scopes.Closed.Count > 0)
             data["warning"] = "Script left scopes open; closed them: " + string.Join("; ", scopes.Closed);
+        // Where the time went, when there was enough of it to matter.
+        var phases = Core.Session.CallReport.Current?.Phases?
+            .Where(p => p.Key is "compile" or "script" or "commit").ToDictionary(p => p.Key, p => p.Value);
+        if (phases != null && phases.Values.Sum() >= 3000 && data["timeMs"] == null) data["timeMs"] = JObject.FromObject(phases);
         return CortexResult<object>.Ok(data);
     }
 

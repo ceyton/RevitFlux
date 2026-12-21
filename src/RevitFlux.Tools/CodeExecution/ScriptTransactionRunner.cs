@@ -9,6 +9,12 @@ namespace RevitFlux.Tools.CodeExecution;
 /// <summary>Runs a compiled script under the requested transaction mode.</summary>
 internal static class ScriptTransactionRunner
 {
+    /// <summary>The commit regenerates the model, which can take longer than the script itself.</summary>
+    private static TransactionStatus Timed(Func<TransactionStatus> commit)
+    {
+        using (Core.Metrics.Phase.Time("commit")) return commit();
+    }
+
     /// <summary>
     /// Returns null on success (with <paramref name="result"/> set), or the failure. Exceptions
     /// from the script propagate, but only after every scope the script opened is closed and
@@ -29,7 +35,7 @@ internal static class ScriptTransactionRunner
 
         Func<object?> guarded = () =>
         {
-            try { return script(); }
+            try { using (Core.Metrics.Phase.Time("script")) return script(); }
             finally { scopes.CloseOpen(); }
         };
 
@@ -72,7 +78,7 @@ internal static class ScriptTransactionRunner
                     {
                         result = guarded();
                         if (group.GetStatus() == TransactionStatus.Started
-                            && group.Assimilate() != TransactionStatus.Committed)
+                            && Timed(() => group.Assimilate()) != TransactionStatus.Committed)
                         {
                             return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
                                 "Revit rolled back the script transaction group on commit.",
@@ -96,7 +102,7 @@ internal static class ScriptTransactionRunner
                     {
                         result = guarded();
                         if (tx.GetStatus() == TransactionStatus.Started
-                            && tx.Commit() != TransactionStatus.Committed)
+                            && Timed(() => tx.Commit()) != TransactionStatus.Committed)
                         {
                             return CortexResult<object>.Fail(CortexErrorCode.TransactionFailed,
                                 $"Revit rolled back the script transaction: {TransactionFailureHandling.Describe(failures)}",
