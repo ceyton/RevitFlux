@@ -247,10 +247,23 @@ public class UnitPackageTests
         Assert.Contains("link", Why(c => c.Unread["2"] = "its link is not loaded"));
         Assert.Contains("front", Why(u: u => u.Front = null));
         Assert.Contains("level", Why(u: u => u.Level = "L9"));
-        Assert.Contains("sample", Why(u: u => u.Number = "1"));
         Assert.Contains("numberPattern", Why(s: s => s.Sheets[0].NumberPattern = "A-01"));
         Assert.Contains("two views", Why(s: s => s.Sheets[1].Items[1].NamePattern = "{unit} Plan"));
     }
+
+    [Fact]
+    public void Plan_AUnitWithoutAName_NeedsALook_WhenTheSampleUsesOne()
+    {
+        var set = Set();
+        set.Sheets[0].NamePattern = "{name} {unit}";
+        Assert.Contains("no name", UnitPlanner.Plan(set, Unit("2"), null, Context()).Why.Single());
+        var named = Unit("2"); named.Name = "Cafe";
+        Assert.Equal(UnitStatus.Ready, UnitPlanner.Plan(set, named, null, Context()).Status);
+    }
+
+    [Fact]
+    public void Plan_TheSampleItself_IsNotMadeAndNotBlocked() =>
+        Assert.Equal(UnitStatus.Sample, UnitPlanner.Plan(Set(), Unit("1"), null, Context()).Status);
 
     [Fact]
     public void Plan_OneScheduleOnTwoSheets_IsOneSchedule()

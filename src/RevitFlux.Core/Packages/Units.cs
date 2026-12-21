@@ -251,6 +251,9 @@ public static class Outline
 /// <summary>Sheet and view names that carry a unit's number and name.</summary>
 public static class UnitNames
 {
+    /// <summary>Added to a view name that does not hold the number, because Revit allows a name once.</summary>
+    public const string Added = " - {unit}";
+
     /// <summary>The text with the unit's number and name replaced by {unit} and {name}.</summary>
     public static string Pattern(string text, UnitInfo unit)
     {

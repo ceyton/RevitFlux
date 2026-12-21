@@ -117,7 +117,7 @@ public class UnitPackageTool : ICortexTool
         if (ready.Count == 0) return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, "No unit was kept: " + string.Join("; ", failed.Select(f => $"{f["unit"]}: {f["why"]}")));
         Store.Update(model, b => { foreach (var u in ready.Values) { Drop(b.Units, u.Number); b.Units[u.Number] = u; } });
         var body = new JObject { ["kept"] = new JArray(ready.Keys) };
-        var open = ready.Values.Select(u => (u.Number, Why: UnitFrame.Of(u, out var p) == null ? p : u.Set == null ? "has no set yet" : u.Level.Length == 0 ? "has no level" : null)).Where(x => x.Why != null).ToList();
+        var open = ready.Values.Select(u => (u.Number, Why: UnitFrame.Of(u, out var p) == null ? p : u.Set == null ? "has no set yet (none is needed for a sample)" : u.Level.Length == 0 ? "has no level" : null)).Where(x => x.Why != null).ToList();
         if (open.Count > 0) body["open"] = new JArray(open.Select(x => $"{x.Number} {x.Why}"));
         if (failed.Count > 0) { body["success"] = false; body["outcome"] = "partial"; body["failed"] = failed; }
         body["next"] = "units shows them on a map to check with the user.";
@@ -159,6 +159,7 @@ public class UnitPackageTool : ICortexTool
         // What was told before stays when an outline is read again.
         if (Find(book, unit.Number) is { } old && !ReferenceEquals(old, unit))
         {
+            if (unit.Name.Length == 0) unit.Name = old.Name;
             unit.Front ??= old.Front; unit.Mirrored = old.Mirrored; unit.Set = old.Set;
             if (unit.Level.Length == 0) unit.Level = old.Level;
         }
@@ -338,10 +339,16 @@ public class UnitPackageTool : ICortexTool
         foreach (var l in new FilteredElementCollector(doc).OfClass(typeof(Level))) context.Levels.Add(l.Name);
 
         var sets = new Dictionary<string, UnitSet?>(StringComparer.OrdinalIgnoreCase);
+        var samples = new HashSet<string>(Store.List().Select(Store.Load).Where(s => s != null && s.Model == model).Select(s => s!.Sample.Number), StringComparer.OrdinalIgnoreCase);
         var numbers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var digests = new List<string>();
         foreach (var unit in units)
         {
+            if (unit.Set == null && samples.Contains(unit.Number))
+            {
+                snap.Units.Add((new PlannedUnit { Unit = unit, Number = unit.Number, Status = UnitStatus.Sample }, null));
+                continue;
+            }
             var name = unit.Set ?? (only.Count > 0 ? setName : null) ?? "";
             if (!sets.TryGetValue(name, out var set)) sets[name] = set = Store.Load(name);
             if (set == null || set.Model != model)

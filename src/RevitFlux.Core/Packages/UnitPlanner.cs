@@ -30,6 +30,8 @@ public static class UnitStatus
     public const string Made = "made";
     /// <summary>Made before, the unit changed since: its sheets nobody edited can be updated.</summary>
     public const string Changed = "changed";
+    /// <summary>The finished unit a set was learned from.</summary>
+    public const string Sample = "sample";
 }
 
 public sealed class PlannedItem
@@ -82,7 +84,7 @@ public static class UnitPlanner
         var plan = new PlannedUnit { Unit = unit, Number = unit.Number, State = unit.State() };
         void Block(string why) { plan.Status = UnitStatus.Blocked; plan.Why.Add(why); }
 
-        if (string.Equals(unit.Number, set.Sample.Number, StringComparison.OrdinalIgnoreCase)) { Block("is the sample itself"); return plan; }
+        if (string.Equals(unit.Number, set.Sample.Number, StringComparison.OrdinalIgnoreCase)) { plan.Status = UnitStatus.Sample; return plan; }
         if (context.Unread.TryGetValue(unit.Number, out var unread)) { Block(unread); return plan; }
         var frame = UnitFrame.Of(unit, out var problem);
         if (frame == null) { Block(problem!); return plan; }
@@ -111,6 +113,8 @@ public static class UnitPlanner
         // Name -> the sample's view: one schedule may be on several sheets.
         var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var look = new List<string>();
+        if (before == null && unit.Name.Trim().Length == 0 && set.Sheets.Any(s => s.NamePattern.Contains("{name}") || s.Items.Any(i => i.NamePattern.Contains("{name}"))))
+            look.Add("has no name, but the sample's names hold one");
         foreach (var sheet in set.Sheets)
         {
             var planned = new PlannedSheet { Sheet = sheet, Number = UnitNames.Fill(sheet.NumberPattern, unit), Name = UnitNames.Fill(sheet.NamePattern, unit) };

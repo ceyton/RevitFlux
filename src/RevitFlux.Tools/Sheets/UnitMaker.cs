@@ -96,7 +96,13 @@ internal sealed class UnitMaker
                 "drafting" => Named(Duplicate(SampleView(item), ViewDuplicateOption.WithDetailing), item.Name),
                 _ => Named(MakeView(plan, item, level), item.Name)
             };
-            if (item.Item.What != "legend") made.Views[item.Key] = view.UniqueId;
+            if (item.Item.What != "legend")
+            {
+                made.Views[item.Key] = view.UniqueId;
+                // The number was only added because a name must be free: the title on the sheet stays the sample's.
+                if (item.Item.NamePattern == item.Item.Name + UnitNames.Added && view.get_Parameter(BuiltInParameter.VIEW_DESCRIPTION) is { IsReadOnly: false } title && string.IsNullOrEmpty(title.AsString()))
+                    title.Set(item.Item.Name);
+            }
             var from = _doc.GetElement(item.Item.Uids[0]) as Viewport;
             var port = PlaceView(sheet, item, view, from);
             placed.Add((item, port));
@@ -162,6 +168,14 @@ internal sealed class UnitMaker
         {
             port.LabelOffset = from.LabelOffset;
             if (from.LabelLineLength > 0) port.LabelLineLength = from.LabelLineLength;
+            // Revit measures the offset from a box that grows with marks and level heads: measure from the drawing instead.
+            _doc.Regenerate();
+            if (SheetBoxes.Label(from) is Rect2 title && SheetBoxes.Label(port) is Rect2 own)
+            {
+                var crop = SheetBoxes.Crop(port, view);
+                double dx = title.MinX - item.Item.Box.MinX - (own.MinX - crop.MinX), dy = title.MinY - item.Item.Box.MinY - (own.MinY - crop.MinY);
+                if (Math.Abs(dx) > 0.1 || Math.Abs(dy) > 0.1) port.LabelOffset += new XYZ(dx / Mm, dy / Mm, 0);
+            }
         }
         return port;
     }

@@ -201,7 +201,7 @@ internal static class UnitReader
     private static string NamePattern(string name, UnitInfo unit)
     {
         var pattern = UnitNames.Pattern(name, unit);
-        return pattern.Contains("{unit}") ? pattern : pattern + " - {unit}";
+        return pattern.Contains("{unit}") ? pattern : pattern + UnitNames.Added;
     }
 
     public static FamilyInstance? TitleBlock(Document doc, ViewSheet sheet) => new FilteredElementCollector(doc, sheet.Id)
