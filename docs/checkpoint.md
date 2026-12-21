@@ -928,12 +928,20 @@ another level and an L-shaped one with a shaped crop, all checked on exported sh
 apply changes nothing; a moved viewport and a hidden element are seen as edits, no false ones; updates of three units
 leave the two edited sheets alone and leave no elevation marker behind. Three units take about 4 s.
 
-Found and fixed (983b0d9, not yet seen in Revit): titles were measured from a box that grows with marks, so they sat elsewhere than on
+Found and fixed (983b0d9, seen working in the second run): titles were measured from a box that grows with marks, so they sat elsewhere than on
 the sample; "- <number>", added only to free a view name, was in the title; the sample was listed as blocked; an outline
 given again dropped the unit's name; nothing told that a unit without a name leaves a gap in names.
 
-Not tried yet: undo, edits after a save, a changed room in a reloaded link, scope boxes, workshared models, view
-filters, split schedules, area plans, other Revit versions.
+Second run the same day (545f56d = this branch with main's link and approval fixes, new blank project), passed: titles sit as on the sample;
+link tools right after the first link, unload and reload; a shop made wider in the link is found and only its two
+sheets updated; an unloaded link blocks its units; one undo takes back an update; a unit made in a workshared (unsaved, one user) model.
+
+Known gap: after undoing an update the record still describes the newer sheets, so the restored ones count as edited
+by hand and are not updated again. Nothing is overwritten. Way out: delete that unit's sheets and apply again.
+Idea: keep the record from before the last update and use it when the sheets match it.
+
+Not tried yet: a sheet owned by somebody else, edits after a save, scope boxes, view filters, split schedules, area
+plans, other Revit versions.
 
 ## Next concrete step
 
