@@ -65,7 +65,7 @@ public class ManageLinksTool : ICortexTool
                 name = rl.Name,
                 linkType = "Revit",
                 isLoaded = RevitLinkType.IsLoaded(doc, rl.GetTypeId()),
-                path = linkType?.GetExternalFileReference()?.GetAbsolutePath()?.ToString() ?? ""
+                path = LinkLoading.PathOf(linkType)
             });
         }
 
@@ -103,10 +103,11 @@ public class ManageLinksTool : ICortexTool
         if (linkType == null)
             return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "Link type not found");
 
+        if (LinkLoading.Blocked(doc, session) is { } blocked) return blocked;
         if (!session.RequestConfirmation("reload link", 1, $"{linkInstance.Name}. {LinkLoading.UndoNote}"))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
-        var problem = LinkLoading.Load(doc, () => linkType.Reload());
+        var problem = LinkLoading.Problem(linkType.Reload());
         if (problem != null) return problem;
 
         return CortexResult<object>.Ok(new { linkId, name = linkInstance.Name, action = "reloaded" });
@@ -129,11 +130,10 @@ public class ManageLinksTool : ICortexTool
         if (linkType == null)
             return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "Link type not found");
 
+        if (LinkLoading.Blocked(doc, session) is { } blocked) return blocked;
         if (!session.RequestConfirmation("unload link", 1, $"{linkInstance.Name}. {LinkLoading.UndoNote}"))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
-        var problem = LinkLoading.Blocked(doc);
-        if (problem != null) return problem;
         linkType.Unload(null);
 
         return CortexResult<object>.Ok(new { linkId, name = linkInstance.Name, action = "unloaded" });
@@ -161,12 +161,13 @@ public class ManageLinksTool : ICortexTool
         if (linkType == null)
             return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "Link type not found");
 
+        if (LinkLoading.Blocked(doc, session) is { } blocked) return blocked;
         if (!session.RequestConfirmation("reload link from new path", 1, $"{linkInstance.Name}. {LinkLoading.UndoNote}"))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
 
         var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(newPath);
 
-        var problem = LinkLoading.Load(doc, () => linkType.LoadFrom(modelPath, new WorksetConfiguration()));
+        var problem = LinkLoading.Problem(linkType.LoadFrom(modelPath, new WorksetConfiguration()));
         if (problem != null) return problem;
 
         return CortexResult<object>.Ok(new { linkId, name = linkInstance.Name, action = "reloaded_from", newPath });

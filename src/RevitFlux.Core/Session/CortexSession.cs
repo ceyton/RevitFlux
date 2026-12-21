@@ -204,6 +204,31 @@ public class CortexSession
     /// <summary>Outcomes of writes sent with an idempotency key. Null: not recorded.</summary>
     public OutcomeJournal? Journal { get; set; }
 
+    /// <summary>Same model, features read again: nothing else in the session changes.</summary>
+    public void UpdateCapabilities(DocumentCapabilities capabilities) => Capabilities = capabilities;
+
+    private volatile bool _awaitingAnswer;
+    /// <summary>True while a confirmation dialog is open.</summary>
+    public bool AwaitingAnswer => _awaitingAnswer;
+
+    private T Ask<T>(Func<T> ask)
+    {
+        _awaitingAnswer = true;
+        try { return ask(); }
+        finally { _awaitingAnswer = false; }
+    }
+
+    /// <summary>The caller stopped waiting: a yes no longer counts, and the reply must not call it a no.</summary>
+    private static bool TooLate(string what)
+    {
+        if (CallReport.Current is { } report)
+        {
+            report.AnswerTooLate = true;
+            report.NoteApproval($"Answer not used, the call had timed out: {what}");
+        }
+        return false;
+    }
+
     public void Reinitialize(DocumentCapabilities capabilities, string locale)
     {
         Store.Clear();
@@ -236,7 +261,7 @@ public class CortexSession
         bool critical = false)
     {
         if (elementCount <= 0) return true;
-        if (IsExecutionAbandoned?.Invoke() == true) return false;
+        if (IsExecutionAbandoned?.Invoke() == true) return TooLate($"{action} ({elementCount})");
         // A trial run that is rolled back never asks the architect anything: it is declined.
         if (DeclineConfirmations) return false;
         var what = $"{action} ({elementCount})";
@@ -257,8 +282,9 @@ public class CortexSession
         if (critical)
         {
             if (CriticalConfirmAction == null) return false;
-            var criticalResult = CriticalConfirmAction.Invoke(action, elementCount, description);
-            var allowed = criticalResult == true && IsExecutionAbandoned?.Invoke() != true && !ScopeMoved(askedIn, what);
+            var criticalResult = Ask(() => CriticalConfirmAction.Invoke(action, elementCount, description));
+            if (criticalResult == true && IsExecutionAbandoned?.Invoke() == true) return TooLate(what);
+            var allowed = criticalResult == true && !ScopeMoved(askedIn, what);
             CallReport.Current?.NoteApproval($"{(allowed ? "You allowed" : "You declined")}: {what}");
             return allowed;
         }
@@ -271,8 +297,8 @@ public class CortexSession
             CallReport.Current?.NoteApproval($"Not confirmed (no dialog available): {what}");
             return false;
         }
-        var result = ConfirmAction.Invoke(action, elementCount, description);
-        if (IsExecutionAbandoned?.Invoke() == true) return false;
+        var result = Ask(() => ConfirmAction.Invoke(action, elementCount, description));
+        if (result != false && IsExecutionAbandoned?.Invoke() == true) return TooLate(what);
         if (ScopeMoved(askedIn, what)) return false;
         if (result == null)
         {

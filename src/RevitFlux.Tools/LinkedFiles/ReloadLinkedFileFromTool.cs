@@ -54,15 +54,9 @@ public class ReloadLinkedFileFromTool : ICortexTool
                 return CortexResult<object>.Fail(CortexErrorCode.ElementNotFound, "RevitLinkType not found");
 
             // Get old path for reference
-            var oldPath = "";
-            try
-            {
-                var extRef = linkType.GetExternalFileReference();
-                if (extRef != null)
-                    oldPath = ModelPathUtils.ConvertModelPathToUserVisiblePath(extRef.GetAbsolutePath());
-            }
-            catch { /* old path unavailable */ }
+            var oldPath = LinkLoading.PathOf(linkType);
 
+            if (LinkLoading.Blocked(doc, session) is { } blocked) return blocked;
             if (!session.RequestConfirmation("repath linked file", 1,
                 $"Repath '{linkType.Name}' from '{oldPath}' to '{newPath}'. {LinkLoading.UndoNote}"))
                 return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Operation cancelled by user");
@@ -70,7 +64,7 @@ public class ReloadLinkedFileFromTool : ICortexTool
             var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(newPath);
 
             // LoadFrom is not a transactable operation — must be called outside a Transaction
-            var problem = LinkLoading.Load(doc, () => linkType.LoadFrom(modelPath, new WorksetConfiguration()));
+            var problem = LinkLoading.Problem(linkType.LoadFrom(modelPath, new WorksetConfiguration()));
             if (problem != null) return problem;
 
             return CortexResult<object>.Ok(new

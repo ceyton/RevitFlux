@@ -487,6 +487,12 @@ public sealed class ToolRequestQueue
         {
             request.Session.IsExecutionAbandoned = previous;
         }
+        // Tools reply "cancelled by user" to every refused confirmation; this one was not a no.
+        if (report.AnswerTooLate && !result.Success && result.Error?.Code == CortexErrorCode.Cancelled)
+            result = CortexResult<object>.Fail(CortexErrorCode.Timeout,
+                $"The approval for '{request.Tool.Name}' came after the call had timed out, so it was not used and the change was not made.",
+                suggestion: "Call it again with waitSeconds (run_tool): the approval may then take as long as it needs.",
+                context: result.Error.Context);
         if (journalKey != null) FinishJournal(request, journalKey, result);
         var ending = System.Diagnostics.Stopwatch.GetTimestamp();
         try { CallEnding?.Invoke(request, report); } catch { /* extra; never lose the result */ }
