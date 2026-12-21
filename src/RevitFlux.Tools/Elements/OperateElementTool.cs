@@ -86,12 +86,18 @@ public class OperateElementTool : ICortexTool
             return new DeleteElementTool().Execute(deleteArgs, session);
         }
 
+        // The view actions work in the given views; the others know only the active one.
+        var views = Views(doc, data, action!, out var viewError);
+        if (viewError != null) return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, viewError);
+
         // UIDocument for UI operations
         var uiDoc = new UIDocument(doc);
 
         try
         {
-            string resultMessage = ExecuteAction(doc, uiDoc, action!, elementIds, data);
+            if (action!.ToLowerInvariant() is "hide" or "unhide")
+                return SetHidden(doc, views, elementIds, action.ToLowerInvariant() == "hide");
+            string resultMessage = ExecuteAction(doc, uiDoc, action!, elementIds, data, views);
             return CortexResult<object>.Ok(new
             {
                 message     = resultMessage,
@@ -127,7 +133,7 @@ public class OperateElementTool : ICortexTool
     private static string ExecuteAction(
         Document doc, UIDocument uiDoc,
         string action, ICollection<ElementId> elementIds,
-        JObject data)
+        JObject data, List<View> views)
     {
         switch (action.ToLowerInvariant())
         {
@@ -146,7 +152,7 @@ public class OperateElementTool : ICortexTool
                 {
                     var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
                     tx.Start();
-                    SetElementsColor(doc, elementIds, colorValue);
+                    foreach (var view in views) SetElementsColor(doc, view, elementIds, colorValue);
                     if (tx.Commit() != TransactionStatus.Committed)
                         throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
                 }
@@ -162,30 +168,20 @@ public class OperateElementTool : ICortexTool
                     tx.Start();
                     var overrideSettings = new OverrideGraphicSettings();
                     overrideSettings.SetSurfaceTransparency(transparency);
-                    foreach (var id in elementIds)
-                        doc.ActiveView.SetElementOverrides(id, overrideSettings);
+                    foreach (var view in views)
+                        foreach (var id in elementIds)
+                            view.SetElementOverrides(id, overrideSettings);
                     if (tx.Commit() != TransactionStatus.Committed)
                         throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
                 }
                 return $"Set transparency to {transparency}% on {elementIds.Count} element(s)";
-
-            case "hide":
-                using (var tx = new Transaction(doc, "RevitFlux: Hide Elements"))
-                {
-                    var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
-                    tx.Start();
-                    doc.ActiveView.HideElements(elementIds);
-                    if (tx.Commit() != TransactionStatus.Committed)
-                        throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
-                }
-                return $"Hidden {elementIds.Count} element(s)";
 
             case "temphide":
                 using (var tx = new Transaction(doc, "RevitFlux: Temp Hide Elements"))
                 {
                     var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
                     tx.Start();
-                    doc.ActiveView.HideElementsTemporary(elementIds);
+                    foreach (var view in views) view.HideElementsTemporary(elementIds);
                     if (tx.Commit() != TransactionStatus.Committed)
                         throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
                 }
@@ -196,37 +192,97 @@ public class OperateElementTool : ICortexTool
                 {
                     var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
                     tx.Start();
-                    doc.ActiveView.IsolateElementsTemporary(elementIds);
+                    foreach (var view in views) view.IsolateElementsTemporary(elementIds);
                     if (tx.Commit() != TransactionStatus.Committed)
                         throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
                 }
                 return $"Isolated {elementIds.Count} element(s)";
-
-            case "unhide":
-                using (var tx = new Transaction(doc, "RevitFlux: Unhide Elements"))
-                {
-                    var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
-                    tx.Start();
-                    doc.ActiveView.UnhideElements(elementIds);
-                    if (tx.Commit() != TransactionStatus.Committed)
-                        throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
-                }
-                return $"Unhidden {elementIds.Count} element(s)";
 
             case "resetisolate":
                 using (var tx = new Transaction(doc, "RevitFlux: Reset Isolation"))
                 {
                     var txFailures = TransactionFailureHandling.SuppressWarnings(tx);
                     tx.Start();
-                    doc.ActiveView.DisableTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate);
+                    foreach (var view in views) view.DisableTemporaryViewMode(TemporaryViewMode.TemporaryHideIsolate);
                     if (tx.Commit() != TransactionStatus.Committed)
                         throw new TransactionRolledBackException(TransactionFailureHandling.Describe(txFailures));
                 }
-                return "Isolation reset on active view";
+                return $"Isolation reset in {views.Count} view(s)";
 
             default:
                 throw new InvalidOperationException($"Unhandled action: {action}");
         }
+    }
+
+    // ── Views, hide and unhide ─────────────────────────────────────────────
+
+    private static List<View> Views(Document doc, JObject data, string action, out string? error)
+    {
+        error = null;
+        var ids = Spec.Ids(data["viewIds"]);
+        if (ids.Count == 0 && data["viewId"]?.Value<long?>() is long one && one > 0) ids.Add(one);
+        if (ids.Count == 0) return new List<View> { doc.ActiveView };
+        if (action.ToLowerInvariant() is "select" or "selectionbox")
+            error = $"{action} works in the active view only: leave viewIds out";
+        var views = ids.Distinct().Select(id => doc.GetElement(ToolHelpers.ToElementId(id)) as View).ToList();
+        var wrong = ids.Distinct().Where((id, i) => views[i] == null || views[i]!.IsTemplate).ToList();
+        if (wrong.Count > 0) error = $"not a view: {string.Join(", ", wrong)}";
+        return views.OfType<View>().ToList();
+    }
+
+    /// <summary>
+    /// Revit refuses a whole list when one element in it cannot be hidden, so each element is checked
+    /// first and the ones left out are named with the reason.
+    /// </summary>
+    private static CortexResult<object> SetHidden(Document doc, List<View> views, ICollection<ElementId> ids, bool hide)
+    {
+        var rows = new List<object>();
+        var refused = new List<object>();
+        var changed = 0;
+        using var tx = new Transaction(doc, hide ? "RevitFlux: Hide Elements" : "RevitFlux: Unhide Elements");
+        var failures = TransactionFailureHandling.SuppressWarnings(tx);
+        tx.Start();
+        foreach (var view in views)
+        {
+            var take = new List<ElementId>();
+            var already = 0;
+            var before = refused.Count;
+            foreach (var id in ids.Distinct())
+            {
+                var e = doc.GetElement(id);
+                string? reason = e == null ? "not found"
+                    : e.IsHidden(view) == hide ? null
+                    : hide && !e.CanBeHidden(view) ? "cannot be hidden in this view"
+                    : "";
+                if (reason == "") take.Add(id);
+                else if (reason == null) already++;
+                else refused.Add(new { viewId = Spec.Id(view.Id), id = Spec.Id(id), reason });
+            }
+            if (take.Count > 0)
+            {
+                if (hide) view.HideElements(take);
+                else view.UnhideElements(take);
+            }
+            changed += take.Count;
+            rows.Add(new { viewId = Spec.Id(view.Id), view = view.Name, changed = take.Count, already, refused = refused.Count - before });
+        }
+        if (changed == 0)
+        {
+            tx.RollBack();
+            if (refused.Count > 0)
+                return CortexResult<object>.Fail(CortexErrorCode.InvalidInput, hide ? "Nothing could be hidden" : "Nothing could be shown",
+                    context: new Dictionary<string, object> { ["refused"] = Spec.Capped("elements", refused, 50) });
+        }
+        else if (tx.Commit() != TransactionStatus.Committed)
+            throw new TransactionRolledBackException(TransactionFailureHandling.Describe(failures));
+        return ToolHelpers.OkLean(new
+        {
+            success = refused.Count > 0 ? false : (bool?)null,
+            outcome = refused.Count > 0 ? "partial" : null,
+            action = hide ? "hide" : "unhide",
+            views = rows,
+            refused = refused.Count > 0 ? Spec.Capped("elements", refused, 50) : null
+        });
     }
 
     // ── SelectionBox ───────────────────────────────────────────────────────
@@ -309,7 +365,7 @@ public class OperateElementTool : ICortexTool
 
     // ── SetColor ───────────────────────────────────────────────────────────
 
-    private static void SetElementsColor(Document doc, ICollection<ElementId> elementIds, int[] colorValue)
+    private static void SetElementsColor(Document doc, View view, ICollection<ElementId> elementIds, int[] colorValue)
     {
         int r = Math.Max(0, Math.Min(255, colorValue[0]));
         int g = Math.Max(0, Math.Min(255, colorValue[1]));
@@ -336,7 +392,7 @@ public class OperateElementTool : ICortexTool
         }
 
         foreach (var id in elementIds)
-            doc.ActiveView.SetElementOverrides(id, overrideSettings);
+            view.SetElementOverrides(id, overrideSettings);
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────

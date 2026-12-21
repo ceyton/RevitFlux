@@ -83,6 +83,7 @@ public static class ElementTools
         RevitConnectionManager revit,
         [Description("Element IDs to operate on")] long[] elementIds,
         [Description("Action to perform")] string action,
+        [Description("Views to act in; default the active view")] long[]? viewIds = null,
         CancellationToken ct = default)
     {
         var data = new JObject
@@ -90,6 +91,7 @@ public static class ElementTools
             ["elementIds"] = new JArray(elementIds.Cast<object>().ToArray()),
             ["action"] = action,
         };
+        if (viewIds != null) data["viewIds"] = new JArray(viewIds.Cast<object>().ToArray());
         var p = new JObject { ["data"] = data };
         var result = await revit.ExecuteAsync("operate_element", p, ct);
         return result.ToLean();

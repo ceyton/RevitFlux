@@ -48,6 +48,8 @@ public class WriteDependencyTests
     [InlineData("clear_parameter_values", "{\"scope\": \"active_view\"}", ScopeDependency.Document | ScopeDependency.View)]
     [InlineData("operate_element", "{\"action\": \"hide\", \"elementIds\": [1]}", ScopeDependency.Document | ScopeDependency.View)]
     [InlineData("operate_element", "{\"action\": \"select\", \"elementIds\": [1]}", ScopeDependency.Document)]
+    [InlineData("operate_element", "{\"data\": {\"action\": \"hide\", \"elementIds\": [1]}}", ScopeDependency.Document | ScopeDependency.View)]
+    [InlineData("operate_element", "{\"data\": {\"action\": \"hide\", \"elementIds\": [1], \"viewIds\": [5]}}", ScopeDependency.Document)]
     [InlineData("set_element_parameters", "{\"elementIds\": [1]}", ScopeDependency.Document)]
     public void DependenciesOf_NameWhatTheWriteActsOnImplicitly(string tool, string args, ScopeDependency expected) =>
         Assert.Equal(expected, ActionContract.DependenciesOf(tool, JObject.Parse(args)));
