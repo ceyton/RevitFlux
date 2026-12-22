@@ -110,7 +110,7 @@ public static class ActionContract
         if (tool == "send_code_to_revit")
             return origin == ActionOrigin.Graph ? "scripts cannot run inside a graph: call send_code_to_revit directly" : "cannot run inside a batch";
         if (tool is "batch_execute" or "get_job_result") return "cannot run inside a " + (origin == ActionOrigin.Graph ? "graph" : "batch");
-        if (tool == "graph" && origin == ActionOrigin.Graph) return "a graph cannot run another graph";
+        if (tool is "graph" or "widget" && origin == ActionOrigin.Graph) return "a graph cannot run another graph";
         if (tool == "document" && string.Equals(args["action"]?.ToString(), "save", StringComparison.OrdinalIgnoreCase))
             return "save cannot run inside a " + (origin == ActionOrigin.Graph ? "graph" : "batch");
         return null;

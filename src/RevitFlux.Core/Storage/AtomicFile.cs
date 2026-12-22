@@ -79,6 +79,8 @@ public static class AtomicFile
     /// <summary>Text files (standards, graphs) written whole, with the same guarantees.</summary>
     public static void WriteText(string path, string text) => WithLock(path, () => WriteUnlocked(path, text));
 
+    public static void WriteBytes(string path, byte[] bytes) => WithLock(path, () => WriteUnlocked(path, bytes));
+
     public static void WithLock(string path, Action action)
     {
         using var mutex = new Mutex(false, MutexName(path));
@@ -96,12 +98,14 @@ public static class AtomicFile
         }
     }
 
-    private static void WriteUnlocked(string path, string text)
+    private static void WriteUnlocked(string path, string text) => WriteUnlocked(path, Utf8.GetBytes(text));
+
+    private static void WriteUnlocked(string path, byte[] bytes)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
         var temp = Path.Combine(dir, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
-        File.WriteAllText(temp, text, Utf8);
+        File.WriteAllBytes(temp, bytes);
         try
         {
             // A reader (or a virus scanner) may hold the file for a moment: try again briefly.

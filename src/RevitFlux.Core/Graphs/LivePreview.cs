@@ -21,6 +21,17 @@ public static class ArgsDigest
         return string.Concat(bytes.Take(8).Select(b => b.ToString("x2")));
     }
 
+    /// <summary>Same values, whatever the order of the properties and however a whole number is written.</summary>
+    public static bool Same(JToken? a, JToken? b) =>
+        string.Equals(Canonical(a)?.ToString(Formatting.None), Canonical(b)?.ToString(Formatting.None), StringComparison.Ordinal);
+
+    /// <summary>Reads JSON as written: a text that looks like a date stays a text.</summary>
+    public static JObject Parse(string json)
+    {
+        using var reader = new JsonTextReader(new System.IO.StringReader(json)) { DateParseHandling = DateParseHandling.None };
+        return JObject.Load(reader);
+    }
+
     private static JToken? Canonical(JToken? t) => t switch
     {
         JObject o => new JObject(o.Properties().OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => new JProperty(p.Name, Canonical(p.Value)))),

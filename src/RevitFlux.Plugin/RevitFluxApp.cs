@@ -104,6 +104,7 @@ public class RevitFluxApp : IExternalApplication
             _router.RegisterTool(new BatchExecuteTool(_router));
             _graphTool = new Graphs.GraphTool(_router);
             _router.RegisterTool(_graphTool);
+            _router.RegisterTool(new Graphs.WidgetTool(_graphTool));
             _canvas = new Graphs.GraphCanvasHost(new CanvasActions(this), () => UI.RevitSettingsHost.IsRevitDark);
             Graphs.GraphTool.Canvas = _canvas;
 

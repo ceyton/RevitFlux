@@ -7,6 +7,7 @@ using RevitFlux.Core.Graphs;
 using RevitFlux.Core.Results;
 using RevitFlux.Core.Session;
 using RevitFlux.Core.Tools;
+using RevitFlux.Core.Widgets;
 using RevitFlux.Plugin.Caching;
 using RevitFlux.Plugin.Threading;
 
@@ -510,6 +511,9 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
     private List<Dictionary<string, JToken>>? Predict(Document doc, ProposedCall call, OutputRecord? record, CortexSession session)
     {
         if (doc.IsReadOnly || doc.IsModifiable) return null;
+        // A rolled-back trial does not take a written file back, and a widget's file step waits
+        // for Apply altogether.
+        if ((call.Effects & (_guard == null ? ToolEffects.WriteFile : ToolEffects.WriteFile | ToolEffects.ReadFile)) != 0) return null;
         var wasPreview = session.InPreview;
         var wasDeclining = session.DeclineConfirmations;
         session.InPreview = true;
@@ -562,6 +566,23 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         var unknown = GraphBuilder.Apply(graph, input["set"] as JObject);
         if (unknown.Count > 0)
             return Fail($"Unknown parameters: {string.Join(", ", unknown)}. Parameters: {string.Join(", ", graph.Parameters.Select(p => p.Name))}");
+        return Reconcile(graph, input, session, apply);
+    }
+
+    /// <summary>An installed widget: the same preview and apply, with every call held against what
+    /// the user agreed to.</summary>
+    internal CortexResult<object> ReconcileWidget(FluxGraph graph, WidgetGuard guard, JObject input, CortexSession session, bool apply)
+    {
+        _guard = guard;
+        try { return Reconcile(graph, input, session, apply); }
+        finally { _guard = null; }
+    }
+
+    /// <summary>Set while a widget runs (calls run one at a time, on Revit's thread).</summary>
+    private WidgetGuard? _guard;
+
+    private CortexResult<object> Reconcile(FluxGraph graph, JObject input, CortexSession session, bool apply)
+    {
         var muted = new HashSet<string>((input["muted"] as JArray)?.Select(t => t.ToString()) ?? Enumerable.Empty<string>());
         var doc = session.Store.Get<object>("activeDocument") as Document;
         if (doc == null)
@@ -635,7 +656,16 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         var fromCanvas = (input["key"]?.Value<string>() ?? "").StartsWith(CanvasToken, StringComparison.Ordinal);
         var deletes = plan.Outputs.Where(o => o.Writes && o.DeletesOld)
             .Sum(o => o.Record?.Elements.Count ?? 0);
-        if (deletes > 0 && !fromCanvas && !session.RequestConfirmation($"replace or remove {deletes} element(s) '{graph.Name}' made", deletes,
+        if (_guard is { } widget)
+        {
+            // One question for the whole run; red widgets ask every time, also in Auto mode.
+            if (widget.Level != WidgetLevel.Green && !session.RequestConfirmation($"run the widget '{widget.Manifest.Name}'", Math.Max(1, plan.Writes),
+                    WidgetCheck.Describe(widget.Granted) + (deletes > 0 ? $" This run replaces or removes {deletes} element(s) it made before." : "")
+                        + (widget.Manifest.Summary is { } about ? $" Its author says: \"{about}\"" : ""),
+                    critical: widget.Level == WidgetLevel.Red))
+                return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Cancelled: nothing changed");
+        }
+        else if (deletes > 0 && !fromCanvas && !session.RequestConfirmation($"replace or remove {deletes} element(s) '{graph.Name}' made", deletes,
                 "Applying the graph deletes outputs it no longer proposes in this form and makes them again."))
             return CortexResult<object>.Fail(CortexErrorCode.Cancelled, "Cancelled: nothing changed");
 
@@ -775,6 +805,8 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
 
     private ToolOutcome RunCall(string name, JObject args, CortexSession session, CallReport? report, Document doc)
     {
+        // Wired values are known only now: the final arguments are what counts.
+        if (_guard?.Refuse(name, args) is string refused) return ToolOutcome.Fail(refused);
         if (report != null) report.Tool = name;
 
         // The shared action path (same as a direct call and a batch call). A graph run applies:

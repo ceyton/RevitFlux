@@ -76,6 +76,7 @@ public static class PreviewPolicy
             ["view_sheet_sets"] = Actions(("delete", true)),
             ["audit_model"] = Actions(("fix", true)),
             ["graph"] = Actions(("delete", true)),
+            ["widget"] = Actions(("import", true), ("remove", true)),
             ["tag_elements"] = Actions(("from_example", true)),
             ["drawing_package"] = Actions(("apply", true)),
             ["unit_package"] = Actions(("apply", true)),
@@ -95,6 +96,7 @@ public static class PreviewPolicy
             ["datum_extents"] = Set("get"),
             ["sheet_layout"] = Set("get"),
             ["graph"] = Set("history", "get", "list", "show"),
+            ["widget"] = Set("get", "list"),
             // Only apply changes the model; the rest read it or keep rules on this computer.
             ["drawing_package"] = Set("learn", "rules", "list", "lock", "unlock", "approve", "protect", "unprotect", "plan", "review", "delete"),
             ["unit_package"] = Set("list", "units", "remove", "learn", "set", "change", "approve", "plan", "review", "check", "delete"),
@@ -115,6 +117,7 @@ public static class PreviewPolicy
             ["drawing_package"] = "plan",
             ["unit_package"] = "plan",
             ["facade_fins"] = "study",
+            ["widget"] = "list",
         };
 
     /// <summary>The action a call names, lower case; the tool's default when it names none.</summary>

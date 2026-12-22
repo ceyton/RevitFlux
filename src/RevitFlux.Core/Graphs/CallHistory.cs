@@ -49,7 +49,7 @@ public sealed class CallHistory
     /// <summary>Tools that never become nodes: meta tools, reads, the graph tool itself.</summary>
     private static readonly HashSet<string> Skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "graph", "batch_execute", "get_job_result", "dialog_answers", "document", "find_tools", "run_tool", "log_issue",
+        "graph", "widget", "batch_execute", "get_job_result", "dialog_answers", "document", "find_tools", "run_tool", "log_issue",
         "say_hello", "clear_cache"
     };
 

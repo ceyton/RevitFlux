@@ -101,7 +101,7 @@ public static class EffectCatalog
         // RevitFlux's own rules, notes and approvals.
         Add(Read | Local, "corrections", "decisions", "delegation", "monitors", "write_outcomes", "project_notes", "dialog_answers");
 
-        Add(ToolEffects.Everything, "send_code_to_revit", "batch_execute", "graph");
+        Add(ToolEffects.Everything, "send_code_to_revit", "batch_execute", "graph", "widget");
 
         Add(Create, "copy_elements", "create_array", "create_detail_items", "create_dimensions", "create_filled_region",
             "create_filled_regions", "create_floor", "create_line_based_element", "create_material", "create_mep_curves",

@@ -1,6 +1,7 @@
 # Widget platform: design proposal
 
-Status: step W0 is built, unit tested and checked in Revit 2026 (2026-12-22). The rest is a proposal.
+Status: W0 and W1 are built, unit tested and checked in Revit 2026 (2026-12-22);
+see "What W1 built" for where it differs from the text. The rest is a proposal.
 
 A **widget** is a saved canvas graph with a simple face: a few inputs, Preview and Apply. Anyone can make one,
 publish it to a public gallery in about a minute, and rate the ones they use. A widget is data, never code.
@@ -283,6 +284,25 @@ gallery will not change that.
 **Attack files to test in W1:** a false `reads`; `action` set through an input path or wire; fixed and network paths; hidden
 element ids; a zip that unpacks to gigabytes; extra or duplicate entries; very deep JSON; thousands of nodes; a changed file
 with an old signature; a downgrade to a blocked version.
+
+## What W1 built
+
+`Core/Widgets` (file, manifest, clean, check, guard, store, inputs) and a hidden tool `widget`: export, import, preview, apply,
+list, get, remove. Installing always asks, also in Auto mode. `import` and `remove` only report until `dryRun` is false. Tests: `Tests/Widgets/WidgetTests.cs`.
+
+Differences from the text above, all on the strict side:
+
+- Only `manifest.json` and `graph.json` are accepted. Pictures come with the faces (W2), signatures with the gallery (W3): a
+  signed file is refused with the advice to update, because a signature nobody checks says nothing.
+- `from`, `remember` and the types `familyType`, `level`, `view`, `file`, `folder` are not known yet, so they are refused.
+  A widget therefore cannot name a place for files at all: exports go where the tool puts them by itself.
+- A file that still holds private, hidden or unused values (a model name, a workflow id, a value under a wire) is refused, not
+  cleaned: what is checked is all there is.
+- Element ids may only come from an Elements node or a find step, never from a number or text wired into them.
+- Every Elements node must be an input, since it is empty for anyone else.
+- An update needs a higher version. The same version with other contents, or an older one, is refused.
+- The two attack files about signatures and blocked versions wait for W3. Until then the file does not prove who made it, and a
+  file can use the id of an installed widget with a higher version; the approval dialog names what it would replace.
 
 ## Open decisions
 
