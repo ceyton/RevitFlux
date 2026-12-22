@@ -413,6 +413,8 @@ public partial class GraphCanvasWindow : Window
                 var parts = new List<string>();
                 void Part(string name, string label) { if (plan?[name]?.Value<int>() is int n && n > 0) parts.Add($"{n} {label}"); }
                 Part("create", "made");
+                Part("change", "changed");
+                Part("delete", "deleted");
                 Part("update", "updated in place");
                 Part("recreate", "replaced");
                 Part("remove", "removed");
@@ -1318,7 +1320,7 @@ public partial class GraphCanvasWindow : Window
             else if (e.Key == Key.Escape) { name.Text = node.DisplayTitle; _canvas.Focus(); e.Handled = true; }
         };
         head.Children.Add(name);
-        var kind = node.Kind == NodeKind.Tool ? (node.Reads ? "Reads the model · " : "Changes the model · ") + node.Tool
+        var kind = node.Kind == NodeKind.Tool ? (node.Reads ? "Reads the model · " : (Core.Tools.EffectCatalog.Of(node.Tool) & Core.Tools.ToolEffects.Model) == 0 ? "Reads and writes files or settings · " : "Changes the model · ") + node.Tool
             : node.IsParameter && !string.IsNullOrEmpty(node.Name) ? $"{node.Kind} · parameter '{node.Name}'" : node.Kind.ToString();
         head.Children.Add(Caption(kind, 2));
         if (_muted.Contains(node.Id)) head.Children.Add(Caption("Off: skipped on runs.", 4));

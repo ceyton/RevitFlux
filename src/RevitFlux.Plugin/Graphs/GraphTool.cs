@@ -168,9 +168,6 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         if (input["graph"] is not JObject json) return Fail("save needs graph: {name, nodes, wires}");
         var graph = FluxGraph.FromJson(json.ToString());
         if (input["name"]?.Value<string>() is string name && name.Trim().Length > 0) graph.Name = name.Trim();
-        // Tool nodes written by hand get their inputs from their arguments.
-        foreach (var node in graph.Nodes.Where(n => n.Kind == NodeKind.Tool && n.Inputs.Count == 0 && n.Args != null))
-            node.Inputs = ArgPaths.Inputs(node.Args!, out _);
         var problems = graph.Nodes.Where(n => n.Kind == NodeKind.Tool && (string.IsNullOrEmpty(n.Tool) || !_router.HasTool(n.Tool!)))
             .Select(n => $"{n.Id}: unknown tool '{n.Tool}'").ToList();
         problems.AddRange(graph.DroppedWires);
@@ -582,7 +579,12 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         if (input["bindingVersion"]?.Value<int?>() is int seen && seen != binding.Version)
             return Fail($"What this workflow made here changed since version {seen} (now {binding.Version}): nothing was changed.", "Preview again, then apply.");
 
-        var proposal = Reconciler.ProposeBound(graph, binding, r => IdsOf(doc, r), muted);
+        // Find steps run now, so the plan holds what is done to the elements they find; Apply uses
+        // the same answers, so it does what the plan says.
+        var reads = new ReadCache();
+        var proposal = Reconciler.ProposeBound(graph, binding, r => IdsOf(doc, r), muted, reads,
+            read: call => RunCall(call.Tool, call.Args, session, CallReport.Current, doc));
+        if (CallReport.Current is { } current) current.Tool = Name;
         if (proposal.Blocked != null) return Fail(proposal.Blocked);
         var off = new HashSet<string>(graph.Nodes.Where(n => muted.Contains(n.Id)).Select(n => n.Uid ?? n.Id));
         var plan = Reconciler.Plan(proposal, binding, modelKey, r => ReadMine(doc, r), (call, record) => Predict(doc, call, record, session), off);
@@ -621,7 +623,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
             return CortexResult<object>.Ok(result);
         }
         var remember = plan.Outputs.Any(o => o.Choice != null || o.Fields.Any(f => f.Choice != null || f.Outcome == FieldOutcome.Converged));
-        if (plan.Writes == 0 && !remember)
+        if (plan.Writes == 0 && !remember && plan.Undecided.Count == 0)
         {
             result["applied"] = true;
             result["writes"] = 0;
@@ -631,7 +633,7 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
         // Deleting what the workflow made: the canvas's own Apply has shown the plan; the
         // assistant asks.
         var fromCanvas = (input["key"]?.Value<string>() ?? "").StartsWith(CanvasToken, StringComparison.Ordinal);
-        var deletes = plan.Outputs.Where(o => o.Writes && o.Action is OutputAction.Remove or OutputAction.Recreate)
+        var deletes = plan.Outputs.Where(o => o.Writes && o.DeletesOld)
             .Sum(o => o.Record?.Elements.Count ?? 0);
         if (deletes > 0 && !fromCanvas && !session.RequestConfirmation($"replace or remove {deletes} element(s) '{graph.Name}' made", deletes,
                 "Applying the graph deletes outputs it no longer proposes in this form and makes them again."))
@@ -653,6 +655,8 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
                 evaluator = new GraphEvaluator((node, args) =>
                 {
                     var item = evaluator!.Current!;
+                    if (node.Reads && reads.Get(node.Uid ?? node.Id, ArgsDigest.Of(args), 0) is { } answer)
+                        return new ToolOutcome { Success = true, Result = answer };
                     if (!byCall.TryGetValue((node.Uid ?? node.Id) + "#" + item.Index, out var output))
                         return RunCall(node.Tool!, args, session, report, doc);
                     return ApplyOutput(doc, output, args, session, report, made, problems, ref written);
@@ -719,9 +723,9 @@ public sealed class GraphTool : ICortexTool, ICommandTimeoutTool
             return outcome;
         }
         // Create, Recreate, or Missing made again: replace this output only.
-        if (output.Record != null)
+        if (output.DeletesOld)
         {
-            DeleteExisting(doc, output.Record.Elements.Select(e => e.UniqueId).ToList(), out var deleteError);
+            DeleteExisting(doc, output.Record!.Elements.Select(e => e.UniqueId).ToList(), out var deleteError);
             if (deleteError != null) return ToolOutcome.Fail($"Replacing {output.Key} failed: {deleteError}");
         }
         var result = RunCall(call.Tool, args, session, report, doc);

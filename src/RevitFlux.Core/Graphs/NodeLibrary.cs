@@ -245,9 +245,12 @@ public static class NodeLibrary
     }
 
     /// <summary>Any tool by name, with empty arguments (edit them on the node).</summary>
-    public static LibraryEntry Raw(string tool, bool reads) =>
-        new LibraryEntry(AllTools, GraphNode.Friendly(tool), tool, reads ? "" : "", reads ? "PortIds" : "Accent",
+    public static LibraryEntry Raw(string tool, bool reads)
+    {
+        reads = reads && Tools.EffectCatalog.OnlyReads(tool);
+        return new LibraryEntry(AllTools, GraphNode.Friendly(tool), tool, reads ? "" : "", reads ? "PortIds" : "Accent",
             () => new GraphNode { Kind = NodeKind.Tool, Tool = tool, Args = new JObject(), Reads = reads }, tool);
+    }
 
     /// <summary>
     /// Entries that can take a wire of <paramref name="type"/>: from an output (the entry needs a

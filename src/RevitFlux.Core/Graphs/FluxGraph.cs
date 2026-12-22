@@ -128,6 +128,8 @@ public sealed class FluxGraph
                 ids.Add(node.Id);
             }
             node.EnsurePorts();
+            // A tool node written by hand gets its inputs from its arguments, before its wires are checked.
+            if (node.Kind == NodeKind.Tool && node.Inputs.Count == 0 && node.Args != null) node.Inputs = ArgPaths.Inputs(node.Args, out _);
         }
         DroppedWires.Clear();
         Wires.RemoveAll(w =>
@@ -203,8 +205,12 @@ public sealed class GraphNode
     /// nothing in another model; a graph never runs them there.</summary>
     [JsonProperty("model", NullValueHandling = NullValueHandling.Ignore)] public string? Model { get; set; }
 
-    /// <summary>Tool nodes that only read the model: their outputs are the ids they found and the reply.</summary>
-    [JsonProperty("reads", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Reads { get; set; }
+    /// <summary>Tool nodes that only read the model: their outputs are the ids they found and the
+    /// reply. A graph file can ask for this but not decide it: it holds only for tools the catalog
+    /// knows as reading, so a file cannot pass a change or an export off as a read.</summary>
+    [JsonProperty("reads", DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public bool Reads { get => _reads && Tools.EffectCatalog.OnlyReads(Tool); set => _reads = value; }
+    private bool _reads;
 
     [JsonIgnore] public bool IsParameter => Kind is NodeKind.Number or NodeKind.Toggle or NodeKind.Text;
 

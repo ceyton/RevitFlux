@@ -24,7 +24,7 @@ public class GraphLogicTests
     public void Gate_RunsWhatFollowsOnlyWhenTheConditionHolds(double toggle, bool runs)
     {
         var g = new FluxGraph();
-        var find = Tool(g, "find", JObject.Parse(@"{""category"":""Walls""}"), 0);
+        var find = Tool(g, "ai_element_filter", JObject.Parse(@"{""category"":""Walls""}"), 0);
         find.Reads = true;
         var on = g.Add(new GraphNode { Kind = NodeKind.Toggle, Value = toggle, Name = "apply", X = 0, Y = 300 });
         on.EnsurePorts();
@@ -38,7 +38,7 @@ public class GraphLogicTests
         var run = new GraphEvaluator((n, _) =>
         {
             if (n.Tool == "paint") painted = true;
-            return new ToolOutcome { Success = true, Result = n.Tool == "find" ? JObject.Parse(@"{""ids"":[5,6]}") : null };
+            return new ToolOutcome { Success = true, Result = n.Tool == "ai_element_filter" ? JObject.Parse(@"{""ids"":[5,6]}") : null };
         }).Run(g);
 
         Assert.True(run.Success, run.Error);

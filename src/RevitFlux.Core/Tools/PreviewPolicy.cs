@@ -122,8 +122,9 @@ public static class PreviewPolicy
     {
         // Tagging like an example is its own action: it previews by default.
         if (tool.Equals("tag_elements", StringComparison.OrdinalIgnoreCase) && args?["exampleTagId"] != null) return "from_example";
-        // Some tools wrap their arguments in "data" (operate_element).
-        var holder = args?["action"] != null ? args : args?["data"] as JObject ?? args;
+        // operate_element takes its arguments from "data" when it is there, whatever stands beside
+        // it. Read the action where the tool reads it, or a call could show one and do another.
+        var holder = tool.Equals("operate_element", StringComparison.OrdinalIgnoreCase) ? args?["data"] as JObject ?? args : args;
         var action = holder?["action"]?.Type == JTokenType.String ? holder["action"]!.Value<string>() : null;
         if (string.IsNullOrWhiteSpace(action)) return DefaultActions.TryGetValue(tool, out var d) ? d : "";
         return action!.Trim().ToLowerInvariant();

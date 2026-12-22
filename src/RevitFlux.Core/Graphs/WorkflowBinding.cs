@@ -159,6 +159,9 @@ public sealed class PlannedOutput
     public List<FieldChange> Fields { get; } = new List<FieldChange>();
     /// <summary>Recreate/Remove of an output edited by hand: deleting it would lose those edits.</summary>
     public bool HasManualEdits { get; set; }
+    /// <summary>Apply deletes the elements of the record first. Only ever what the workflow made:
+    /// an element it merely changed belongs to the model.</summary>
+    public bool DeletesOld => Record?.Creates == true && Action is OutputAction.Remove or OutputAction.Recreate or OutputAction.Missing;
     /// <summary>Set by <see cref="ReconcilePlan.Resolve"/> for a whole-output conflict.</summary>
     public ConflictChoice? Choice { get; set; }
 
@@ -188,6 +191,8 @@ public sealed class ReconcilePlan
     public string ModelKey { get; set; } = "";
     public int BindingVersion { get; set; }
     public List<PlannedOutput> Outputs { get; } = new List<PlannedOutput>();
+    /// <summary>Nodes that may write, but only Apply can tell what (see <see cref="Proposal.Undecided"/>).</summary>
+    public List<string> Undecided { get; } = new List<string>();
 
     /// <summary>Turns a stored value into one to read (Revit keeps lengths in feet); null = as stored.</summary>
     public Func<PlannedOutput, FieldChange, JToken?, JToken?>? Display { get; set; }
@@ -220,17 +225,27 @@ public sealed class ReconcilePlan
 
     public JObject Summary(int take = 20)
     {
+        // First-time outputs by what their call does: a delete or a change is not a "create".
+        int First(Func<Tools.ToolEffects, bool> model) =>
+            Outputs.Count(x => (x.Action == OutputAction.Create || (x.Action == OutputAction.Recreate && !x.DeletesOld)) && x.Call != null && model(x.Call.Effects & Tools.ToolEffects.Model));
         var o = new JObject
         {
             ["writes"] = Writes,
-            ["create"] = Outputs.Count(x => x.Action == OutputAction.Create),
+            ["create"] = First(e => (e & Tools.ToolEffects.Create) != 0),
             ["update"] = Outputs.Count(x => x.Action == OutputAction.Update && x.Writes),
             ["unchanged"] = Outputs.Count(x => x.Action == OutputAction.Unchanged || (x.Action == OutputAction.Update && !x.Writes)),
-            ["recreate"] = Outputs.Count(x => x.Action == OutputAction.Recreate),
+            ["recreate"] = Outputs.Count(x => x.Action == OutputAction.Recreate && x.DeletesOld),
             ["remove"] = Outputs.Count(x => x.Action == OutputAction.Remove),
             ["missing"] = Outputs.Count(x => x.Action == OutputAction.Missing),
             ["keptByHand"] = Outputs.Sum(x => x.Fields.Count(f => f.Outcome == FieldOutcome.KeepManual))
         };
+        var changes = First(e => e == Tools.ToolEffects.Modify);
+        if (changes > 0) o["change"] = changes;
+        var deletes = First(e => (e & Tools.ToolEffects.Delete) != 0 && (e & Tools.ToolEffects.Create) == 0);
+        if (deletes > 0) o["delete"] = deletes;
+        var files = Outputs.Count(x => x.Writes && x.Call?.WritesFiles == true);
+        if (files > 0) o["writesFiles"] = files;
+        if (Undecided.Count > 0) o["decidedOnApply"] = new JArray(Undecided);
         var unresolved = Unresolved.ToList();
         if (unresolved.Count > 0)
         {
@@ -243,7 +258,7 @@ public sealed class ReconcilePlan
                     ["field"] = f.Field, ["base"] = Shown(u, f, f.Base), ["mine"] = Shown(u, f, f.Mine), ["proposed"] = Shown(u, f, f.Proposed)
                 }).ToList();
                 if (fields.Count > 0) item["fields"] = new JArray(fields);
-                else if (u.HasManualEdits) item["why"] = "edited by hand; " + (u.Action == OutputAction.Remove ? "removing" : "replacing") + " it loses the edits";
+                else if (u.HasManualEdits) item["why"] = "edited by hand; " + (u.Action == OutputAction.Remove ? "removing it loses" : u.DeletesOld ? "replacing it loses" : "changing it again may lose") + " the edits";
                 list.Add(item);
             }
             o["conflicts"] = list;
@@ -274,6 +289,7 @@ public static class Reconciler
         ISet<string>? leaveAlone = null)
     {
         var plan = new ReconcilePlan { ModelKey = modelKey, BindingVersion = binding.Version };
+        plan.Undecided.AddRange(proposal.Undecided);
         var calls = proposal.Calls.Where(c => !c.Reads).ToList();
         var matches = Match(calls, binding.Outputs);
         var detached = new HashSet<string>(binding.Detached, StringComparer.Ordinal);
@@ -316,12 +332,14 @@ public static class Reconciler
                 plan.Outputs.Add(new PlannedOutput { Key = record.Key, Record = record, Action = OutputAction.Unchanged });
                 continue;
             }
+            // Elements it only changed (a wall the find step no longer finds) are not its to delete.
+            if (!record.Creates) continue;
             var mine = readMine(record);
             if (mine == null || mine.Elements.All(e => e == null)) continue; // already gone: nothing to remove
             plan.Outputs.Add(new PlannedOutput
             {
                 Key = record.Key, Record = record, Action = OutputAction.Remove,
-                HasManualEdits = record.Creates ? Edited(record, mine) : true
+                HasManualEdits = Edited(record, mine)
             });
         }
         return plan;
@@ -332,15 +350,16 @@ public static class Reconciler
     /// is wired after a kept output sees its real elements (and keeps matching its own records).
     /// A chain of creating nodes settles one link per pass.
     /// </summary>
+    /// <param name="read">Runs a call that only reads: with <paramref name="reads"/>, once per call.</param>
     public static Proposal ProposeBound(FluxGraph graph, ModelBinding binding, Func<OutputRecord, IReadOnlyList<long>?> idsOf,
-        ISet<string>? muted = null, ReadCache? reads = null, long modelRevision = 0)
+        ISet<string>? muted = null, ReadCache? reads = null, long modelRevision = 0, Func<ProposedCall, ToolOutcome>? read = null)
     {
         var known = new Dictionary<string, IReadOnlyList<long>>(StringComparer.Ordinal);
         Proposal proposal = null!;
         for (var pass = 0; pass < 8; pass++)
         {
             proposal = LivePreview.Propose(graph, muted, reads, modelRevision,
-                existing: c => known.TryGetValue(c.NodeUid + "#" + c.Index, out var ids) ? ids : null);
+                existing: c => known.TryGetValue(c.NodeUid + "#" + c.Index, out var ids) ? ids : null, read: read);
             var next = new Dictionary<string, IReadOnlyList<long>>(StringComparer.Ordinal);
             foreach (var pair in Match(proposal.Calls.Where(c => !c.Reads && c.Creates).ToList(), binding.Outputs))
                 if (idsOf(pair.Value) is { Count: > 0 } ids) next[pair.Key.NodeUid + "#" + pair.Key.Index] = ids;

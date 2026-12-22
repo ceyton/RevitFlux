@@ -10,7 +10,7 @@ MCP server + Revit add-in. Based on RevitCortex (MIT): keep LICENSE and NOTICE.m
 ## Rules
 
 - Tokens first. Every listed tool, description and response field costs tokens in every session.
-- A new tool needs an `ICortexTool` in Tools and an `[McpServerTool]` wrapper in Server. It is found through `find_tools`; add it to `ToolCatalog.Core` only if most sessions need it.
+- A new tool needs an `ICortexTool` in Tools and an `[McpServerTool]` wrapper in Server, and its effects in `EffectCatalog` (Core). It is found through `find_tools`; add it to `ToolCatalog.Core` only if most sessions need it.
 - Server wrappers return `result.ToLean()`, never `ToString()`.
 - Destructive tools: `dryRun` option plus `session.RequestConfirmation`.
 - Never return a truncated list without saying so; counters must stay true.

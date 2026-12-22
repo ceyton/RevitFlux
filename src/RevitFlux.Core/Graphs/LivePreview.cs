@@ -43,6 +43,10 @@ public sealed class ProposedCall
     public int Count { get; set; }
     public bool Reads { get; set; }
     public bool Creates { get; set; }
+    /// <summary>What the call can do, by the tool catalog and its resolved arguments.</summary>
+    public Tools.ToolEffects Effects { get; set; }
+    public bool WritesFiles => (Effects & Tools.ToolEffects.WriteFile) != 0;
+    public bool Deletes => (Effects & Tools.ToolEffects.Model) == Tools.ToolEffects.Delete;
     public List<long> ElementRefs { get; set; } = new List<long>();
 }
 
@@ -60,6 +64,9 @@ public sealed class Proposal
     public string? Blocked { get; set; }
     public int ReadsFromCache { get; set; }
     public int ReadsPending { get; set; }
+    /// <summary>Nodes that may write, but whose calls only Apply can tell: what feeds them comes
+    /// from a read that waits for Apply, or from the elements another change touches.</summary>
+    public List<string> Undecided { get; } = new List<string>();
     public double ElapsedMs { get; set; }
 
     public int Writes => Calls.Count(c => !c.Reads);
@@ -73,7 +80,9 @@ public sealed class Proposal
             ["creates"] = Calls.Count(c => c.Creates),
             ["byNode"] = new JObject(Calls.GroupBy(c => c.NodeId).Select(g => new JProperty(g.Key, g.Count())))
         };
+        if (Calls.Any(c => c.WritesFiles)) o["writesFiles"] = Calls.Count(c => c.WritesFiles);
         if (ReadsPending > 0) o["readsOnApply"] = ReadsPending;
+        if (Undecided.Count > 0) o["decidedOnApply"] = new JArray(Undecided);
         if (Blocked != null) o["blocked"] = Blocked;
         return o;
     }
@@ -127,12 +136,17 @@ public static class LivePreview
 
     /// <param name="existing">For a creating call: the ids of the elements a binding says it
     /// already made (they stand in for placeholders), or null.</param>
+    /// <param name="read">Runs a call that only reads the model and changes nothing, or null to
+    /// leave reads for Apply. Never given a call with any other effect.</param>
     public static Proposal Propose(FluxGraph graph, ISet<string>? muted = null, ReadCache? reads = null, long modelRevision = 0, long generation = 0,
-        Func<ProposedCall, IReadOnlyList<long>?>? existing = null)
+        Func<ProposedCall, IReadOnlyList<long>?>? existing = null, Func<ProposedCall, ToolOutcome>? read = null)
     {
         var clock = Stopwatch.StartNew();
         var proposal = new Proposal { Generation = generation, ModelRevision = modelRevision };
         long next = 0;
+        // Nodes whose outputs are not what Apply will give, and everything wired after them.
+        var unsettled = new HashSet<string>();
+        bool Unsettled(GraphNode node) => Upstream(graph, node.Id).Any(unsettled.Contains);
         GraphEvaluator? evaluator = null;
         evaluator = new GraphEvaluator((node, args) =>
         {
@@ -142,6 +156,7 @@ public static class LivePreview
                 NodeId = node.Id, NodeUid = node.Uid ?? node.Id, Tool = node.Tool ?? "", Args = (JObject)args.DeepClone(),
                 Digest = ArgsDigest.Of(args), Index = item?.Index ?? 0, Count = item?.Count ?? 1, Reads = node.Reads,
                 Creates = !node.Reads && Creates(node.Tool ?? ""),
+                Effects = Tools.EffectCatalog.Of(node.Tool, args),
             };
             if (item != null) call.ElementRefs.AddRange(item.ElementRefs);
             proposal.Calls.Add(call);
@@ -150,18 +165,32 @@ public static class LivePreview
             {
                 var cached = reads?.Get(call.NodeUid, call.Digest, modelRevision);
                 if (cached != null) { proposal.ReadsFromCache++; outcome.Result = cached; }
-                else proposal.ReadsPending++;
+                else if (read != null && call.Effects == Tools.ToolEffects.Read && !Unsettled(node))
+                {
+                    var answer = read(call);
+                    if (!answer.Success) return answer;
+                    outcome.Result = answer.Result;
+                    if (answer.Result != null) reads?.Put(call.NodeUid, call.Digest, modelRevision, answer.Result);
+                    proposal.ReadsFromCache++;
+                }
+                else { proposal.ReadsPending++; unsettled.Add(node.Id); }
             }
             else if (call.Creates)
             {
                 var bound = existing?.Invoke(call);
                 if (bound is { Count: > 0 }) outcome.Added.AddRange(bound);
-                else outcome.Added.Add(--next);
+                else { outcome.Added.Add(--next); unsettled.Add(node.Id); }
             }
+            else unsettled.Add(node.Id);
             return outcome;
         }) { Muted = muted ?? new HashSet<string>() };
         proposal.Run = evaluator.Run(graph);
         if (!proposal.Run.Success) proposal.Blocked = proposal.Run.Error;
+        // A write after a placeholder is in the plan already; one that got no call is not.
+        var called = new HashSet<string>(proposal.Calls.Select(c => c.NodeId));
+        proposal.Undecided.AddRange(graph.Nodes
+            .Where(n => n.Kind == NodeKind.Tool && !n.Reads && !evaluator.Muted.Contains(n.Id) && !called.Contains(n.Id) && Unsettled(n))
+            .Select(n => n.Id));
         Describe(graph, proposal);
         proposal.ElapsedMs = clock.Elapsed.TotalMilliseconds;
         return proposal;
@@ -196,6 +225,20 @@ public static class LivePreview
         return nodes;
     }
 
+    /// <summary>The nodes a node gets its values from, directly or through others.</summary>
+    private static HashSet<string> Upstream(FluxGraph graph, string id)
+    {
+        var seen = new HashSet<string>();
+        var open = new Stack<string>();
+        open.Push(id);
+        while (open.Count > 0)
+        {
+            var at = open.Pop();
+            foreach (var w in graph.Wires) if (w.To == at && seen.Add(w.From)) open.Push(w.From);
+        }
+        return seen;
+    }
+
     /// <summary>Node messages say what Apply would do, never what was done.</summary>
     private static void Describe(FluxGraph graph, Proposal proposal)
     {
@@ -208,7 +251,7 @@ public static class LivePreview
                 ? (group.Any(c => proposal.ReadsFromCache > 0) && state.Outputs.TryGetValue("ids", out var ids) && ids is JArray { Count: > 0 } found
                     ? $"Reads: {found.Count} found (this model revision)" : "Reads the model on Apply")
                 : first.Creates ? $"Would add: {n} call{(n == 1 ? "" : "s")}"
-                : $"Would change: {n} call{(n == 1 ? "" : "s")}";
+                : $"{(group.Any(c => c.WritesFiles) ? "Would write files" : group.All(c => c.Deletes) ? "Would delete" : "Would change")}: {n} call{(n == 1 ? "" : "s")}";
         }
     }
 }
